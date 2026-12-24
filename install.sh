@@ -96,7 +96,7 @@ main() {
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" EXIT
     say "Downloading the desktop (77 MB)"
-    curl -f# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
+    curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
     echo "3aae86aedce81311cbd1495424a0ae14f568cd8360a28b1851ee779c02f270b7  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     [ -z "$pkgs" ] || packages

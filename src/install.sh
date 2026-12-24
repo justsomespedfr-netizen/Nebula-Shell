@@ -101,7 +101,7 @@ main() {
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" EXIT
     say "Downloading the desktop (@SIZE_MAIN@)"
-    curl -f# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
+    curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
     echo "@SHA_MAIN@  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     [ -z "$pkgs" ] || packages
@@ -122,7 +122,7 @@ main() {
         echo "   Wallpapers (@SIZE_WALLS@)"
         mkdir -p "$HOME/Pictures/Wallpapers"
         # (ones you have already stay as they are)
-        curl -f# --retry 3 -o "$tmp/walls.tar" "$BASE/wallpapers.tar" && echo "@SHA_WALLS@  $tmp/walls.tar" | sha256sum -c --quiet \
+        curl -fL# --retry 3 -o "$tmp/walls.tar" "$BASE/wallpapers.tar" && echo "@SHA_WALLS@  $tmp/walls.tar" | sha256sum -c --quiet \
             && tar --skip-old-files -xf "$tmp/walls.tar" -C "$HOME/Pictures/Wallpapers" || { walls=; warn "The wallpapers didn't download; run this again for them."; }
         rm -f "$tmp/walls.tar"
     fi

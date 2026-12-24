@@ -49,6 +49,6 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 
 ## Credits and licences
 
-- [Monolith, Bedrock, Strata and Vessel](https://github.com/apolloKapa/monolith) by apolloKapa, AGPL-3.0. The Bedrock, Monolith and Strata programs in the release are modified: their source is Monolith's `v8.1.0` tag plus `patches/`.
+- [Monolith, Bedrock, Strata and Vessel](https://github.com/apolloKapa/monolith) by apolloKapa. The desktop and its programs are GPL-3.0, Vessel is MIT, and the installer's own parts are AGPL-3.0. The Bedrock, Monolith and Strata programs in the release are modified: their source is Monolith's `v8.1.0` tag plus `patches/`.
 - [Bibata](https://github.com/ful1e5/Bibata_Cursor) cursors, YAMIS icons, the cava shaders and the fonts belong to their authors, under their own licences.
-- Everything else here: AGPL-3.0, see `LICENSE`.
+- Everything else here: GPL-3.0, see `LICENSE`.

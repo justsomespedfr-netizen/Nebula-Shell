@@ -1,0 +1,298 @@
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index 9766266..6d2d741 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -20,7 +20,7 @@
+ //!
+ //! [keybinds]
+ //! "Super+Return" = "spawn kitty"
+-//! "Super+Alt+P" = "mode-next"
++//! "Super+O" = "mode-next"
+ //! "Super+D" = "none"       # a default taken away
+ //! ```
+ 
+@@ -674,8 +674,7 @@ pub fn default_binds(terminal: &str) -> Vec<(String, String)> {
+         ("Super+Q".into(), "close".into()),
+         // (Super+Alt+P: Super+Shift+P is "screens off" in Monolith's keys, which win over these, so
+         // on Monolith the mode had no key at all. Both here: plain Bedrock keeps Super+Shift+P too)
+-        ("Super+Alt+P".into(), "mode-next".into()),
+-        ("Super+Shift+P".into(), "mode-next".into()),
++        ("Super+O".into(), "mode-next".into()),
+         ("Alt+Tab".into(), "cycle-windows next".into()),
+         ("Alt+Shift+Tab".into(), "cycle-windows prev".into()),
+         ("Super+Shift+E".into(), "quit".into()),
+@@ -815,8 +814,8 @@ mod tests {
+         let find = |k: &str| b.iter().find(|(x, _)| *x == Combo::parse(k).unwrap()).map(|x| x.1.clone());
+         assert_eq!(find("Super+V").unwrap(), "spawn monolith msg toggle sidebar");
+         assert_eq!(find("Super+S").unwrap(), "spawn foot");
+-        assert_eq!(find("Super+Shift+P").unwrap(), "mode-next");
+-        assert_eq!(find("Super+Alt+P").unwrap(), "mode-next");
++        assert_eq!(find("Super+O").unwrap(), "mode-next");
++        assert_eq!(find("Super+Alt+P"), None);
+     }
+ 
+     #[test]
+diff --git a/monolith/native/bedrock/src/layout.rs b/monolith/native/bedrock/src/layout.rs
+index bbdf207..6c14e79 100644
+--- a/monolith/native/bedrock/src/layout.rs
++++ b/monolith/native/bedrock/src/layout.rs
+@@ -43,11 +43,12 @@ impl Mode {
+             Mode::Drift => "Canvas",
+         }
+     }
++    /// the switch key's next one: Tiling and Canvas in turn (Scrolling isn't offered: only
++    /// `bedrock msg mode scrolling` or the config's mode goes there)
+     pub fn next(self) -> Mode {
+         match self {
+-            Mode::Tiling => Mode::Hypr,
+             Mode::Hypr => Mode::Drift,
+-            Mode::Drift => Mode::Tiling,
++            Mode::Tiling | Mode::Drift => Mode::Hypr,
+         }
+     }
+     pub fn parse(s: &str) -> Option<Mode> {
+@@ -100,6 +101,11 @@ pub struct Win {
+     pub desk_snapped: Option<(Size<i32, Logical>, crate::desk::Snap)>,
+     /// the same, kept with `desk_rect` while Desktop mode is off
+     pub desk_snap_kept: Option<(Size<i32, Logical>, crate::desk::Snap)>,
++    /// the modes it was left maximised in (by Mode), and the size to go back to there
++    pub max_in: [Option<Size<i32, Logical>>; 3],
++    /// back on the canvas and told its size there, till it has drawn it (or since when): a
++    /// picture still at its tile's size isn't taken as its new size
++    pub regaining: Option<(Size<i32, Logical>, std::time::Instant)>,
+ }
+ 
+ impl Win {
+@@ -122,6 +128,45 @@ impl Win {
+             desk_rect: None,
+             desk_snapped: None,
+             desk_snap_kept: None,
++            max_in: [None; 3],
++            regaining: None,
++        }
++    }
++
++    /// a mode is left: how the window was in it is kept for the next time
++    pub fn leave_mode(&mut self, from: Mode) {
++        let was = self.maxed.take();
++        self.max_in[from as usize] = was;
++        self.regaining = None;
++        if let Some(was) = was {
++            if from == Mode::Drift {
++                if let Some(c) = &mut self.canvas { c.size = was; }
++            } else if self.floating {
++                if let Some(r) = &mut self.float_rect { r.size = was; }
++            }
++            self.want_size = true;
++        }
++    }
++
++    /// a mode is come back to: as it was left there
++    pub fn enter_mode(&mut self, to: Mode) {
++        self.maxed = self.max_in[to as usize].take();
++        if to == Mode::Drift {
++            if let Some(c) = self.canvas {
++                self.want_size = true;
++                self.regaining = Some((c.size, std::time::Instant::now()));
++            }
++        }
++    }
++
++    /// whether a picture of this size is only the old one, on its way to the size it was told
++    pub fn still_regaining(&mut self, size: Size<i32, Logical>) -> bool {
++        match self.regaining {
++            Some((want, since)) if size != want && since.elapsed().as_millis() < 1500 => true,
++            _ => {
++                self.regaining = None;
++                false
++            }
+         }
+     }
+ }
+@@ -262,6 +307,8 @@ pub struct Ws {
+     pub tree: Option<Node>,
+     /// where the Drift view is on the canvas (its top-left corner)
+     pub cam: Point<f64, Logical>,
++    /// the Canvas view and zoom as they were when Canvas was left
++    pub canvas_view: Option<(Point<f64, Logical>, f64)>,
+     /// Show desktop: what it hid, brought back by the next toggle
+     pub hidden_by_desktop: Vec<u64>,
+     /// the next new window's place in the dwindle tree: the tile it splits (the one under the
+@@ -1145,3 +1192,43 @@ pub fn free_spot(
+         Rectangle::new((right + GAP, centred.loc.y).into(), size)
+     })
+ }
++
++#[cfg(test)]
++mod remember_tests {
++    use super::*;
++    fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
++        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    #[test]
++    fn the_switch_key_goes_between_two() {
++        assert_eq!(Mode::Hypr.next(), Mode::Drift);
++        assert_eq!(Mode::Drift.next(), Mode::Hypr);
++        assert_eq!(Mode::Tiling.next(), Mode::Hypr);
++    }
++
++    #[test]
++    fn maximised_in_one_mode_only() {
++        let mut w = Win::new(1);
++        w.canvas = Some(r(5, 6, 700, 500));
++        w.maxed = Some((700, 500).into());
++        w.leave_mode(Mode::Drift);
++        w.enter_mode(Mode::Hypr);
++        assert_eq!(w.maxed, None);
++        w.leave_mode(Mode::Hypr);
++        w.enter_mode(Mode::Drift);
++        assert_eq!(w.maxed, Some((700, 500).into()));
++        assert_eq!(w.canvas, Some(r(5, 6, 700, 500)));
++    }
++
++    #[test]
++    fn an_old_picture_is_not_its_new_size() {
++        let mut w = Win::new(1);
++        w.canvas = Some(r(0, 0, 700, 500));
++        w.enter_mode(Mode::Drift);
++        assert!(w.still_regaining((1200, 900).into()));
++        assert!(!w.still_regaining((700, 500).into()));
++        // (there: a size it takes itself after that counts)
++        assert!(!w.still_regaining((800, 500).into()));
++    }
++}
+diff --git a/monolith/native/bedrock/src/main.rs b/monolith/native/bedrock/src/main.rs
+index 1314e10..9a3fdfc 100644
+--- a/monolith/native/bedrock/src/main.rs
++++ b/monolith/native/bedrock/src/main.rs
+@@ -22,7 +22,7 @@ fn usage() {
+         println!("  bedrock ipc CMD         a request (windows, workspaces, outputs, mode, subscribe...)");
+         println!();
+         println!("Settings: {}", bedrock::config::path().display());
+-        println!("Super+Alt+P switches the mode: Scrolling, Tiling, Canvas.");
++        println!("Super+O switches the mode: Tiling, Canvas.");
+     }
+ }
+ 
+diff --git a/monolith/native/bedrock/src/render.rs b/monolith/native/bedrock/src/render.rs
+index ed58597..f175168 100644
+--- a/monolith/native/bedrock/src/render.rs
++++ b/monolith/native/bedrock/src/render.rs
+@@ -220,6 +220,14 @@ where
+         // there one frame and gone the next)
+         let growing = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
+         let wall = wallpaper(output);
++        // (its picture loaded before anything is drawn: a new frame of a video wallpaper takes the
++        // last one's away, and it was loaded again only with the wallpaper itself, the last thing
++        // drawn. The glass over it found none, and was gone that frame: it flickered with the video)
++        if let Some(w) = &wall {
++            if let Err(e) = smithay::backend::renderer::utils::import_surface_tree(renderer, &w.surface) {
++                tracing::debug!("the wallpaper's picture can't be loaded: {e}");
++            }
++        }
+         WALL.with(|w| *w.borrow_mut() = wall);
+         let over = layer_elements(renderer, output, &[Layer::Overlay]);
+         output_render_elements.extend(over.into_iter().map(OutputRenderElements::Space));
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index d122b6a..b760ac1 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -393,7 +393,7 @@ impl Wm {
+     pub fn new() -> Wm {
+         let config = config::load();
+         let mut wm = Wm {
+-            mode: Mode::Tiling,
++            mode: Mode::Hypr,
+             screens: Vec::new(),
+             windows: HashMap::new(),
+             stack: Vec::new(),
+@@ -1901,9 +1901,29 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         if self.wm.mode == m {
+             return;
+         }
+-        // (maximised ones let go: each mode places its windows its own way)
+-        for sc in &mut self.wm.screens { for ws in &mut sc.wss { for w in &mut ws.wins { if w.maxed.take().is_some() { w.want_size = true; } } } }
+-        // (into Drift: every window stays on the canvas where it is on the screen now)
++        // (each mode keeps its windows as they were in it: Canvas each one's place, its view and
++        // zoom, Tiling its splits and floating boxes, and which were maximised)
++        let from = self.wm.mode;
++        for sc in &mut self.wm.screens {
++            for ws in &mut sc.wss {
++                if from == Mode::Drift {
++                    ws.canvas_view = Some((ws.cam, ws.target_zoom()));
++                } else if m == Mode::Drift {
++                    // (the view moved with the keys meanwhile: not taken)
++                    if let Some((cam, z)) = ws.canvas_view.take() {
++                        ws.cam = cam;
++                        ws.zoom = z;
++                    }
++                    ws.view = None;
++                    ws.zoom_view = None;
++                }
++                for w in &mut ws.wins {
++                    w.leave_mode(from);
++                }
++            }
++        }
++        // (into Drift: a window goes back to its place on the canvas; one never there yet stays
++        // where it is on the screen now)
+         if m == Mode::Drift {
+             for o in self.outputs() {
+                 let Some((area, _)) = areas(&self.space, &o) else { continue };
+@@ -1913,7 +1933,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 let (cam, z) = (ws.shown_cam(), ws.shown_zoom());
+                 for p in places {
+                     if let Some(w) = ws.get_mut(p.id) {
+-                        if !w.fullscreen {
++                        if !w.fullscreen && w.canvas.is_none() {
+                             w.canvas = Some(Rectangle::new(
+                                 (((p.rect.loc.x - area.loc.x) as f64 / z + cam.x) as i32, ((p.rect.loc.y - area.loc.y) as f64 / z + cam.y) as i32).into(),
+                                 p.rect.size,
+@@ -1932,7 +1952,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                     for p in ps {
+                         // (a fullscreen one keeps its own place on the canvas, as on the workspace
+                         // shown: the screen's box was taken as it (#651))
+-                        if let Some(w) = ws.get_mut(p.id).filter(|w| !w.fullscreen) {
++                        if let Some(w) = ws.get_mut(p.id).filter(|w| !w.fullscreen && w.canvas.is_none()) {
+                             w.canvas = Some(Rectangle::new((((p.rect.loc.x - area.loc.x) as f64 / z + cam.x) as i32, ((p.rect.loc.y - area.loc.y) as f64 / z + cam.y) as i32).into(), p.rect.size));
+                         }
+                     }
+@@ -1945,12 +1965,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 for ws in &mut sc.wss {
+                     for w in &mut ws.wins {
+                         if let Some(c) = w.canvas {
++                            // (one that floats already goes back to its own box)
+                             w.natural = c.size;
+-                            // (and a floating one's own box takes the size it had there: it went
+-                            // back to its old one (#147))
+-                            if let Some(r) = &mut w.float_rect {
+-                                r.size = c.size;
+-                            }
+                         }
+                     }
+                 }
+@@ -1959,7 +1975,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         // (a zoomed canvas back to its own size: the other modes draw windows as they are)
+         for sc in &mut self.wm.screens {
+             for ws in &mut sc.wss {
+-                ws.zoom = 1.0;
++                for w in &mut ws.wins {
++                    w.enter_mode(m);
++                }
++                if m != Mode::Drift {
++                    ws.zoom = 1.0;
++                }
+                 ws.zoom_view = None;
+                 ws.zoom_anchor = None;
+                 ws.zoom_v = 0.0;
+@@ -3548,6 +3569,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             return;
+         }
+         let id = win_id(&w);
++        if self.wm.win_mut(id).is_some_and(|x| x.still_regaining(size)) {
++            return;
++        }
+         let stale = self.wm.win(id).is_some_and(|x| !x.fullscreen && !x.minimized && (x.guessed || x.canvas.is_some_and(|c| c.size != size)));
+         if stale {
+             self.wm_resized(&w, size);

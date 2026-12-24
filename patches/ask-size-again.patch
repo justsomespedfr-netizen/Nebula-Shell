@@ -1,0 +1,51 @@
+diff --git a/monolith/native/bedrock/src/layout.rs b/monolith/native/bedrock/src/layout.rs
+index fb4ecf8..fefe32d 100644
+--- a/monolith/native/bedrock/src/layout.rs
++++ b/monolith/native/bedrock/src/layout.rs
+@@ -111,6 +111,8 @@ pub struct Win {
+     pub beside: Option<(u64, [Dir; 4])>,
+     /// when it was opened at [look] window_size, not at a size it picked (None: it wasn't)
+     pub given_size: Option<std::time::Instant>,
++    /// told that size a second time, as it opened at its own
++    pub told_again: bool,
+ }
+ 
+ impl Win {
+@@ -137,6 +139,7 @@ impl Win {
+             regaining: None,
+             beside: None,
+             given_size: None,
++            told_again: false,
+         }
+     }
+ 
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index 363d965..bdc5604 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -3670,6 +3670,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 }
+             }
+         }
++        // (told its size, and up at its own all the same (Slint apps, PengVIn's launcher: they ask for
++        // the size they'd like as they start): told it again, once. One that still keeps its own is
++        // placed by that)
++        if let Some(t) = w.0.toplevel().filter(|_| !is_dialog(&w)) {
++            if let Some(x) = self.wm.win_mut(id).filter(|x| !x.told_again && !x.fullscreen && !x.minimized && x.maxed.is_none()) {
++                if let Some(c) = x.canvas.filter(|c| c.size != size && x.given_size.is_some_and(|t| t.elapsed() < Duration::from_secs(2))) {
++                    x.told_again = true;
++                    x.regaining = Some((c.size, Instant::now()));
++                    t.with_pending_state(|st| st.size = Some(c.size));
++                    t.send_configure();
++                    let surface = surface.clone();
++                    let _ = self.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_millis(1600)), move |_, _, data| {
++                        data.wm_size_seen(&surface);
++                        smithay::reexports::calloop::timer::TimeoutAction::Drop
++                    });
++                    return;
++                }
++            }
++        }
+         let stale = self.wm.win(id).is_some_and(|x| !x.fullscreen && !x.minimized && (x.guessed || x.canvas.is_some_and(|c| c.size != size)));
+         if stale {
+             self.wm_resized(&w, size);

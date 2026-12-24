@@ -1,0 +1,17 @@
+--- a/monolith/native/bedrock/src/udev.rs
++++ b/monolith/native/bedrock/src/udev.rs
+@@ -1798,7 +1798,13 @@
+             //
+             // A more complete solution could work on a sliding window analyzing past repaints
+             // and do some prediction for the next repaint.
+-            let repaint_delay = Duration::from_secs_f64(frame_duration.as_secs_f64() * 0.6f64);
++            // (0.6 of a frame left 2.8 ms at 144 Hz, less than integrated graphics need for one pass
++            // here (about 3 ms at 1440p): each redraw missed its vblank and the pointer went at 72 Hz
++            // over windows. At least DRAW_TIME is kept for the drawing now; 60 Hz screens stay as
++            // they were)
++            const DRAW_TIME: Duration = Duration::from_millis(6);
++            let repaint_delay = Duration::from_secs_f64(frame_duration.as_secs_f64() * 0.6f64)
++                .min(frame_duration.saturating_sub(DRAW_TIME));
+ 
+             let timer = if surface
+                 .render_node

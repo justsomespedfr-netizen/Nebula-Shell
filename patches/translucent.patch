@@ -1,0 +1,879 @@
+diff --git a/monolith/native/bar/src/prefs.rs b/monolith/native/bar/src/prefs.rs
+index 8073a58..5d5c672 100644
+--- a/monolith/native/bar/src/prefs.rs
++++ b/monolith/native/bar/src/prefs.rs
+@@ -191,6 +191,8 @@ pub static CUSTOM: &[Row] = &[
+     Row { page: "Effects", key: "theme.blur", def: Lit::B(false), icon: "blur_on", title: "Blur behind panels", desc: "The wallpaper and windows blurred behind menus and the bar", ctl: Ctl::Toggle, show: Show::Not("theme.transparency", Lit::B(true), Lit::B(false)) },
+     Row { page: "Effects", key: "theme.blurOverFullscreen", def: Lit::B(true), icon: "fullscreen", title: "Blur over fullscreen apps", desc: "Menus keep their blur over an app in fullscreen. Off: no blur there (lighter on a slow GPU). Never in Game mode", ctl: Ctl::Toggle, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
+     Row { page: "Effects", key: "theme.blurStrength", def: Lit::N(3.0), icon: "deblur", title: "Blur strength", desc: "1 is a light haze, 8 is very soft", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
++    Row { page: "Effects", key: "windows.blur", def: Lit::B(true), icon: "blur_on", title: "Blur behind windows", desc: "The wallpaper blurred behind every app window, except one in fullscreen. How see-through they are is in Windows: Window opacity", ctl: Ctl::Toggle, show: Show::When(on_bedrock) },
++    Row { page: "Effects", key: "windows.blurStrength", def: Lit::N(3.0), icon: "deblur", title: "Window blur strength", desc: "1 is a light haze, 8 is very soft", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::All(&[Show::When(on_bedrock), Show::Not("windows.blur", Lit::B(true), Lit::B(false))]) },
+     Row { page: "Effects", key: "theme.material", def: Lit::S(""), icon: "texture", title: "Material", desc: "A texture under the panels", ctl: Ctl::Choice(&[(Lit::S(""), "The style's own"), (Lit::S("none"), "None (flat)"), (Lit::S("concrete"), "Concrete"), (Lit::S("paper"), "Paper"), (Lit::S("steel"), "Brushed steel"), (Lit::S("lacquer"), "Black lacquer")]), show: Show::Always },
+     Row { page: "Effects", key: "theme.materialStrength", def: Lit::N(1.0), icon: "grain", title: "Texture", desc: "How much of the material shows", ctl: Ctl::Number { from: 0.2, to: 1.5, step: 0.1, scale: 1.0, unit: "%", zero: "" }, show: Show::When(has_material) },
+     Row { page: "Effects", key: "theme.effects.grain", def: Lit::B(false), icon: "grain", title: "Film grain", desc: "A faint grain over menus, floating panels and the dock", ctl: Ctl::Toggle, show: Show::Always },
+@@ -2311,6 +2313,8 @@ pub fn a_time(key: &str) -> bool { matches!(key, "nightlight.from" | "nightlight
+ pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Value>)> {
+     let opacity = get(v, "theme.panelOpacity").as_f64().unwrap_or(1.0);
+     match key {
++        // (behind solid windows there'd be nothing to see)
++        "windows.blur" if val.as_bool() == Some(true) && get(v, "windows.opacity").as_f64().unwrap_or(1.0) > 0.99 && get(v, "windows.opacityUnfocused").as_f64().unwrap_or(1.0) > 0.99 => vec![("windows.opacity", Some(0.92.into())), ("windows.opacityUnfocused", Some(0.84.into()))],
+         // (transparent or blurred at full opacity shows nothing: a little see-through)
+         "theme.transparency" | "theme.blur" if val.as_bool() == Some(true) && opacity > 0.95 => vec![("theme.panelOpacity", Some(0.75.into()))],
+         // (a colour theme that's dark of its own: light is it flipped, as Look.setMode)
+diff --git a/monolith/native/bar/src/prefs_order.rs b/monolith/native/bar/src/prefs_order.rs
+index 09d4e21..879644b 100644
+--- a/monolith/native/bar/src/prefs_order.rs
++++ b/monolith/native/bar/src/prefs_order.rs
+@@ -24,7 +24,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
+     ("Devices", &["@small:Microphone", "Microphone level", "@dev:mics", "@small:Camera", "Look through the camera"]),
+     ("PowerButton", &["#Power button", "~What the bar's power button shows (it opens the power menu either way). Add it to the bar on Layout & modules if it isn't there", "Its colour", "Its size", "---", "@powerlook"]),
+     ("Dock", &["Desktop mode is on", "Dock", "#Where it sits", "Position", "=dock.margin", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Start button", "Edit the dock", "Pinned apps", "#Player", "Player in the dock", "Which player", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "---", "Its own roundness", "=dock:radiuspx"]),
+-    ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "#Finishes", "Material", "Texture", "---", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
++    ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "---", "Blur behind windows", "Window blur strength", "#Finishes", "Material", "Texture", "---", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
+     ("Fastfetch", &["Fastfetchlings", "Fastfetch's own colours", "@ff:cards", "---", "Pokes", "Your favourite", "Shiny", "Get the Pokémon"]),
+     ("General", &["@general:me", "Language", "---", "Location", "@found", "Show my location", "Temperature units", "Weather refresh", "---", "Internet lookups", "Lyrics from the internet"]),
+     ("Idle", &["When you're away", "Lock after", "Screens off after", "Dim first", "Suspend after", "Not while playing", "Stay awake from login", "@small:Lock screen", "Each screen its own lock screen", "Password box on", "Arrange the lock screen", "Media on the lock screen", "Locking animation", "Unlocking animation", "Animation length", "Try the lock animation", "Lock now", "@small:Your own actions", "Run a command when you're away"]),
+diff --git a/monolith/native/bedrock/Cargo.toml b/monolith/native/bedrock/Cargo.toml
+index 03b0bf1..5905395 100644
+--- a/monolith/native/bedrock/Cargo.toml
++++ b/monolith/native/bedrock/Cargo.toml
+@@ -53,6 +53,7 @@ features = [
+ ]
+ 
+ [features]
++testptr = []
+ default = ["egl", "winit", "udev", "xwayland"]
+ egl = []
+ winit = []
+diff --git a/monolith/native/bedrock/src/backfx.rs b/monolith/native/bedrock/src/backfx.rs
+new file mode 100644
+index 0000000..0e8dd7d
+--- /dev/null
++++ b/monolith/native/bedrock/src/backfx.rs
+@@ -0,0 +1,168 @@
++//! Blur behind panels and pop-ups (ext-background-effect-v1): an app says which part of its
++//! surface wants what's behind it blurred, as Monolith's bar and menus do with their own shape.
++//! Drawn from the wallpaper (render.rs, `panel_glass`), as windows' own glass is.
++
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Mutex,
++};
++
++use smithay::{
++    backend::renderer::{element::Id, utils::CommitCounter},
++    reexports::{
++        wayland_protocols::ext::background_effect::v1::server::{
++            ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
++            ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
++        },
++        wayland_server::{
++            backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
++        },
++    },
++    utils::{Logical, Rectangle},
++    wayland::compositor::{get_region_attributes, with_states, Cacheable, RectangleKind, SurfaceData},
++};
++
++use crate::state::{AnvilState, Backend};
++
++/// the part of a surface to blur behind, taken in with the surface's commit
++#[derive(Debug, Default, Clone)]
++pub struct BlurRegion(pub std::sync::Arc<Vec<Rectangle<i32, Logical>>>);
++
++impl Cacheable for BlurRegion {
++    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
++        self.clone()
++    }
++    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
++        *into = self;
++    }
++}
++
++/// whether a surface has its effect object already (one each)
++struct HasEffect(AtomicBool);
++
++/// the glass drawn behind a surface, from one frame to the next: its element, what it was drawn
++/// from (as `glass_under` keeps) and its shape then
++#[derive(Default)]
++pub struct PanelGlass(pub Mutex<Option<PanelGlassState>>);
++pub struct PanelGlassState {
++    pub under: (Id, CommitCounter, Option<(usize, [u32; 4], u32)>),
++    pub shape: BlurRegion,
++}
++impl Default for PanelGlassState {
++    fn default() -> Self {
++        PanelGlassState { under: (Id::new(), CommitCounter::default(), None), shape: BlurRegion::default() }
++    }
++}
++
++/// the shape a surface wants blurred now (none: nothing)
++pub fn region(states: &SurfaceData) -> Option<BlurRegion> {
++    let mut g = states.cached_state.get::<BlurRegion>();
++    let r = g.current();
++    (!r.0.is_empty()).then(|| r.clone())
++}
++
++pub fn init<B: Backend + 'static>(dh: &DisplayHandle) {
++    dh.create_global::<AnvilState<B>, ExtBackgroundEffectManagerV1, _>(1, ());
++}
++
++impl<B: Backend + 'static> GlobalDispatch<ExtBackgroundEffectManagerV1, ()> for AnvilState<B> {
++    fn bind(_state: &mut Self, _dh: &DisplayHandle, _client: &Client, resource: New<ExtBackgroundEffectManagerV1>, _data: &(), data_init: &mut DataInit<'_, Self>) {
++        let m = data_init.init(resource, ());
++        m.capabilities(ext_background_effect_manager_v1::Capability::Blur);
++    }
++}
++
++impl<B: Backend + 'static> Dispatch<ExtBackgroundEffectManagerV1, ()> for AnvilState<B> {
++    fn request(
++        _state: &mut Self,
++        _client: &Client,
++        manager: &ExtBackgroundEffectManagerV1,
++        request: ext_background_effect_manager_v1::Request,
++        _data: &(),
++        _dh: &DisplayHandle,
++        data_init: &mut DataInit<'_, Self>,
++    ) {
++        let ext_background_effect_manager_v1::Request::GetBackgroundEffect { id, surface } = request else { return };
++        let taken = with_states(&surface, |s| {
++            s.data_map.insert_if_missing_threadsafe(|| HasEffect(AtomicBool::new(false)));
++            s.data_map.get::<HasEffect>().unwrap().0.swap(true, Ordering::Relaxed)
++        });
++        data_init.init(id, surface.downgrade());
++        if taken {
++            manager.post_error(ext_background_effect_manager_v1::Error::BackgroundEffectExists, "the surface has a background effect already");
++        }
++    }
++}
++
++fn set(surface: &WlSurface, shape: BlurRegion) {
++    with_states(surface, |s| *s.cached_state.get::<BlurRegion>().pending() = shape);
++}
++
++impl<B: Backend + 'static> Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for AnvilState<B> {
++    fn request(
++        _state: &mut Self,
++        _client: &Client,
++        effect: &ExtBackgroundEffectSurfaceV1,
++        request: ext_background_effect_surface_v1::Request,
++        surface: &Weak<WlSurface>,
++        _dh: &DisplayHandle,
++        _data_init: &mut DataInit<'_, Self>,
++    ) {
++        let ext_background_effect_surface_v1::Request::SetBlurRegion { region } = request else { return };
++        let Ok(surface) = surface.upgrade() else {
++            effect.post_error(ext_background_effect_surface_v1::Error::SurfaceDestroyed, "the surface is gone");
++            return;
++        };
++        let shape = region.map(|r| flat(&get_region_attributes(&r).rects)).unwrap_or_default();
++        set(&surface, BlurRegion(std::sync::Arc::new(shape)));
++    }
++
++    fn destroyed(_state: &mut Self, _client: ClientId, _effect: &ExtBackgroundEffectSurfaceV1, surface: &Weak<WlSurface>) {
++        if let Ok(s) = surface.upgrade() {
++            set(&s, BlurRegion::default());
++            with_states(&s, |st| if let Some(h) = st.data_map.get::<HasEffect>() { h.0.store(false, Ordering::Relaxed) });
++        }
++    }
++}
++
++/// a region's adds and subtracts as boxes that don't overlap (glass drawn twice in one spot
++/// would show there), rows of the same width one above the other as one box
++fn flat(rects: &[(RectangleKind, Rectangle<i32, Logical>)]) -> Vec<Rectangle<i32, Logical>> {
++    let mut v: Vec<Rectangle<i32, Logical>> = Vec::new();
++    for (kind, r) in rects {
++        if r.is_empty() {
++            continue;
++        }
++        // (most regions come as rows from the top down, touching nothing before them)
++        if v.iter().any(|x| x.overlaps(*r)) {
++            v = Rectangle::subtract_rects_many(v, [*r]);
++        }
++        if matches!(kind, RectangleKind::Add) {
++            match v.last_mut() {
++                Some(l) if l.loc.x == r.loc.x && l.size.w == r.size.w && l.loc.y + l.size.h == r.loc.y => l.size.h += r.size.h,
++                _ => v.push(*r),
++            }
++        }
++    }
++    v
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
++        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    #[test]
++    fn regions_become_boxes_apart() {
++        use RectangleKind::*;
++        assert_eq!(flat(&[(Add, r(0, 0, 10, 1)), (Add, r(0, 1, 10, 1)), (Add, r(2, 2, 6, 1))]), vec![r(0, 0, 10, 2), r(2, 2, 6, 1)]);
++        for rects in [vec![(Add, r(0, 0, 10, 10)), (Add, r(5, 5, 10, 10))], vec![(Add, r(0, 0, 10, 10)), (Subtract, r(2, 2, 3, 3))]] {
++            let v = flat(&rects);
++            let area: i32 = v.iter().map(|x| x.size.w * x.size.h).sum();
++            assert_eq!(area, if rects[1].0 as u8 == Add as u8 { 175 } else { 91 });
++            assert!(v.iter().enumerate().all(|(i, a)| v[i + 1..].iter().all(|b| !a.overlaps(*b))));
++        }
++    }
++}
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index d0b602f..f008951 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -55,6 +55,14 @@ pub struct LookConf {
+     /// Monolith's Roundness, as its menus have it (square with its square styles), followed live
+     #[serde(alias = "radius")]
+     pub corner_radius: Corners,
++    /// how solid windows are (1: wholly), the focused one and the others: the wallpaper, blurred,
++    /// shows through the rest. A fullscreen window stays solid
++    pub opacity: f64,
++    pub inactive_opacity: f64,
++    /// how far that wallpaper is blurred (logical px)
++    pub blur: f64,
++    /// apps that see to their own see-through background (their app ids): only blurred behind
++    pub own_opacity: Vec<String>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Deserialize)]
+@@ -85,6 +93,50 @@ pub fn monolith_corners() -> Option<f64> {
+     Some(if square { 0.0 } else { (setting * style["radiusScale"].as_f64().unwrap_or(1.0)).clamp(0.0, 64.0) })
+ }
+ 
++/// how windows and panels are seen through, as Monolith's Settings have it (Effects and Windows)
++/// over `[look]`'s where it has nothing set
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Seen {
++    pub opacity: f64,
++    pub inactive_opacity: f64,
++    /// how far the wallpaper is blurred behind windows (logical px; 0: seen sharp), and panels
++    pub blur: f64,
++    pub panel_blur: f64,
++}
++
++/// one step of Settings' blur strengths (1 to 8), in logical px
++const BLUR_STEP: f64 = 10.0;
++
++pub fn seen(look: &LookConf) -> Seen {
++    let j = monolith_settings().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
++    seen_in(look, &j)
++}
++
++fn seen_in(look: &LookConf, j: &serde_json::Value) -> Seen {
++    let (w, th) = (&j["windows"], &j["theme"]);
++    let solid = |k: &str, d: f64| w[k].as_f64().unwrap_or(d).clamp(0.1, 1.0);
++    let strength = |v: &serde_json::Value| v.as_f64().map(|s| s.clamp(0.0, 8.0) * BLUR_STEP);
++    Seen {
++        opacity: solid("opacity", look.opacity),
++        inactive_opacity: solid("opacityUnfocused", look.inactive_opacity),
++        blur: if w["blur"].as_bool() == Some(false) { 0.0 } else { strength(&w["blurStrength"]).unwrap_or(look.blur).clamp(0.0, 200.0) },
++        panel_blur: strength(&th["blurStrength"]).unwrap_or(look.blur).clamp(0.0, 200.0),
++    }
++}
++
++#[cfg(test)]
++mod seen_tests {
++    use super::*;
++    #[test]
++    fn settings_win_over_the_file() {
++        let look = LookConf { opacity: 0.9, inactive_opacity: 0.8, blur: 32.0, ..Default::default() };
++        let s = |j| seen_in(&look, &j);
++        assert_eq!(s(serde_json::Value::Null), Seen { opacity: 0.9, inactive_opacity: 0.8, blur: 32.0, panel_blur: 32.0 });
++        assert_eq!(s(serde_json::json!({"windows": {"opacity": 1.0, "blurStrength": 5}, "theme": {"blurStrength": 2}})), Seen { opacity: 1.0, inactive_opacity: 0.8, blur: 50.0, panel_blur: 20.0 });
++        assert_eq!(s(serde_json::json!({"windows": {"blur": false, "blurStrength": 5}})).blur, 0.0);
++    }
++}
++
+ /// a style from Monolith's list (its core/styles.js, the user's copy, else the system's)
+ fn monolith_style(id: &str) -> serde_json::Value {
+     let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("MONOLITH_DATA").map(std::path::PathBuf::from).into_iter().collect();
+@@ -133,6 +185,10 @@ impl Default for LookConf {
+             border_inactive: "#45475a".into(),
+             animation_ms: 400,
+             corner_radius: Corners::Word("monolith".into()),
++            opacity: 1.0,
++            inactive_opacity: 1.0,
++            blur: 32.0,
++            own_opacity: Vec::new(),
+         }
+     }
+ }
+diff --git a/monolith/native/bedrock/src/desk.rs b/monolith/native/bedrock/src/desk.rs
+index a3ee134..cd6d1e1 100644
+--- a/monolith/native/bedrock/src/desk.rs
++++ b/monolith/native/bedrock/src/desk.rs
+@@ -740,6 +740,24 @@ impl<B: Backend> AnvilState<B> {
+         None
+     }
+ 
++    /// something held by the pointer: its cursor (moving, resizing, the canvas grabbed), kept till
++    /// it's let go (None), then the one what's under the pointer asked for. (Called from the
++    /// grabs, with the pointer locked: it's never asked anything here)
++    pub fn drag_cursor(&mut self, icon: Option<smithay::input::pointer::CursorIcon>) {
++        use smithay::input::pointer::CursorImageStatus;
++        if self.extras.drag_icon == icon {
++            return;
++        }
++        self.extras.drag_icon = icon;
++        self.cursor_status = match (icon, self.extras.mouse_image.clone()) {
++            (Some(i), _) => CursorImageStatus::Named(i),
++            (None, Some(CursorImageStatus::Surface(s))) if !smithay::utils::IsAlive::alive(&s) => CursorImageStatus::default_named(),
++            (None, Some(i)) => i,
++            (None, None) => CursorImageStatus::default_named(),
++        };
++        crate::redraw::dirty();
++    }
++
+     /// the pointer over a window's edge: the resize arrows (and back to the plain one off it)
+     pub fn desk_hover(&mut self) {
+         if !self.wm.desk.on && !self.wm.desk.edge_cursor {
+diff --git a/monolith/native/bedrock/src/ipc.rs b/monolith/native/bedrock/src/ipc.rs
+index a61cb0b..f63c37f 100644
+--- a/monolith/native/bedrock/src/ipc.rs
++++ b/monolith/native/bedrock/src/ipc.rs
+@@ -357,6 +357,27 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
+             Ok(Value::Array(crate::config::binds_text(&state.wm.config).into_iter().map(|(k, a)| json!({ "key": k, "action": a })).chain(tap).collect()))
+         }
+         "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
++        #[cfg(feature = "testptr")]
++        r if r.starts_with("test-ptr:") => {
++            use smithay::input::pointer::{ButtonEvent, MotionEvent};
++            let p: Vec<&str> = r.split(':').collect();
++            let (pointer, serial) = (state.pointer.clone(), smithay::utils::SERIAL_COUNTER.next_serial());
++            let b: u32 = if p[2] == "right" { 0x111 } else { 0x110 };
++            match p[1] {
++                "move" => {
++                    let at = (p[2].parse().unwrap(), p[3].parse().unwrap()).into();
++                    let under = state.surface_under(at);
++                    pointer.motion(state, under, &MotionEvent { location: at, serial, time: 0 });
++                }
++                "press" => {
++                    if p[3] == "super" { state.super_button(b, serial); }
++                    pointer.button(state, &ButtonEvent { button: b, state: smithay::backend::input::ButtonState::Pressed, serial, time: 0 });
++                }
++                _ => pointer.button(state, &ButtonEvent { button: b, state: smithay::backend::input::ButtonState::Released, serial, time: 0 }),
++            }
++            pointer.frame(state);
++            Ok(state.ipc_pointer())
++        }
+         // (HDMI scaling: Settings wrote its file, or asks what the screens can do)
+         "underscan" => Ok(B::underscan(state)),
+         // (apps' global shortcuts: which have which, and what Monolith's window says that asks you
+diff --git a/monolith/native/bedrock/src/lib.rs b/monolith/native/bedrock/src/lib.rs
+index 59bd541..98e4a28 100644
+--- a/monolith/native/bedrock/src/lib.rs
++++ b/monolith/native/bedrock/src/lib.rs
+@@ -32,6 +32,7 @@ pub mod procinfo;
+ #[cfg(feature = "memprof")]
+ pub mod memprof;
+ pub mod screencopy;
++pub mod backfx;
+ pub mod gamma;
+ pub mod share;
+ pub mod shortbus;
+diff --git a/monolith/native/bedrock/src/lock.rs b/monolith/native/bedrock/src/lock.rs
+index 9c1714c..24a1b24 100644
+--- a/monolith/native/bedrock/src/lock.rs
++++ b/monolith/native/bedrock/src/lock.rs
+@@ -81,6 +81,8 @@ pub struct Extras<B: Backend + 'static> {
+     /// (#428)
+     pub mouse_image: Option<smithay::input::pointer::CursorImageStatus>,
+     pub pen_image: bool,
++    /// a window or the canvas held by the pointer: the cursor for it, whatever's under it
++    pub drag_icon: Option<smithay::input::pointer::CursorIcon>,
+     /// the touchscreens there now (by device) (#711)
+     pub touch_devices: std::collections::HashSet<String>,
+     /// where each pen was last (#427)
+@@ -115,6 +117,7 @@ impl<B: Backend + 'static> Extras<B> {
+             pen_at: Default::default(),
+             mouse_image: None,
+             pen_image: false,
++            drag_icon: None,
+             touch_devices: Default::default(),
+         }
+     }
+diff --git a/monolith/native/bedrock/src/render.rs b/monolith/native/bedrock/src/render.rs
+index 594068a..ed58597 100644
+--- a/monolith/native/bedrock/src/render.rs
++++ b/monolith/native/bedrock/src/render.rs
+@@ -219,6 +219,8 @@ where
+         // window still growing to fullscreen goes over the bar already: at its end the bar isn't
+         // there one frame and gone the next)
+         let growing = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
++        let wall = wallpaper(output);
++        WALL.with(|w| *w.borrow_mut() = wall);
+         let over = layer_elements(renderer, output, &[Layer::Overlay]);
+         output_render_elements.extend(over.into_iter().map(OutputRenderElements::Space));
+         if let (Some(output_geo), Some(g)) = (space.output_geometry(output), growing.as_ref()) {
+@@ -229,12 +231,11 @@ where
+         output_render_elements.extend(top.into_iter().map(OutputRenderElements::Space));
+         if let Some(output_geo) = space.output_geometry(output) {
+             output_render_elements.extend(ghost_elements(renderer, output, output_geo));
+-            WALL.with(|w| *w.borrow_mut() = wallpaper(output));
+             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e) && !(growing.is_some() && e.over_full())));
+-            WALL.with(|w| *w.borrow_mut() = None);
+         }
+         let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background]);
+         output_render_elements.extend(lower.into_iter().map(OutputRenderElements::Space));
++        WALL.with(|w| *w.borrow_mut() = None);
+ 
+         (output_render_elements, CLEAR_COLOR)
+     }
+@@ -477,6 +478,56 @@ thread_local! {
+     pub static WALL: std::cell::RefCell<Option<Wall>> = const { std::cell::RefCell::new(None) };
+ }
+ 
++thread_local! {
++    /// how far the wallpaper is blurred behind panels (logical px; `[look] blur`)
++    pub static PANEL_BLUR: std::cell::Cell<f32> = const { std::cell::Cell::new(32.0) };
++}
++
++/// the blurred wallpaper behind a panel, in the shape the panel asked for (backfx.rs)
++fn panel_glass<R>(renderer: &mut R, surface: &LayerSurface, loc: Point<i32, Logical>, scale: f64) -> Option<crate::round::Glass<R::TextureId>>
++where
++    R: Renderer + ImportAll + ImportMem + RoundRenderer,
++    R::TextureId: Clone + Send + 'static,
++{
++    let blur = PANEL_BLUR.with(|b| b.get());
++    if blur <= 0.0 || surface.layer() == Layer::Background {
++        return None;
++    }
++    use smithay::wayland::compositor::with_states;
++    let (shape, size) = with_states(surface.wl_surface(), |s| {
++        let size = s.data_map.get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()?.lock().unwrap().surface_size()?;
++        Some((crate::backfx::region(s)?, size))
++    })?;
++    // (each edge rounded by itself: boxes side by side stay so at 125 %)
++    let at = loc.to_physical_precise_round::<_, i32>(scale);
++    let px = |v: i32| (v as f64 * scale).round() as i32;
++    let whole = Rectangle::<i32, Logical>::from_size(size);
++    let boxes: Vec<Rectangle<i32, Physical>> = shape.0.iter().filter_map(|r| r.intersection(whole)).map(|r| Rectangle::from_extremities((px(r.loc.x), px(r.loc.y)), (px(r.loc.x + r.size.w), px(r.loc.y + r.size.h)))).filter(|r| !r.is_empty()).collect();
++    let all = boxes.iter().copied().reduce(|a, b| a.merge(b))?;
++    let only: Vec<_> = boxes.into_iter().map(|b| Rectangle::new(b.loc - all.loc, b.size)).collect();
++    // (no window drawn yet: the shader isn't there without this)
++    renderer.round_prepare();
++    // (kept with the surface; taken out while the wallpaper's own state is looked at)
++    let mut mine = with_states(surface.wl_surface(), |s| {
++        s.data_map.insert_if_missing_threadsafe(crate::backfx::PanelGlass::default);
++        s.data_map.get::<crate::backfx::PanelGlass>().unwrap().0.lock().unwrap().take()
++    })
++    .unwrap_or_default();
++    if mine.shape.0 != shape.0 {
++        mine.under.1.increment();
++        mine.shape = shape;
++    }
++    let glass = crate::shell::element::glass_under::<R>(renderer, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0, &mut mine.under);
++    with_states(surface.wl_surface(), |s| {
++        if let Some(p) = s.data_map.get::<crate::backfx::PanelGlass>() {
++            *p.0.lock().unwrap() = Some(mine);
++        }
++    });
++    let mut glass = glass?;
++    glass.only = Some(std::sync::Arc::new(only));
++    Some(glass)
++}
++
+ /// a screen's wallpaper: the front panel on its background layer that covers the screen
+ #[derive(Clone)]
+ pub struct Wall {
+@@ -536,6 +587,9 @@ where
+                 .into_iter()
+                 .map(SpaceRenderElements::Surface),
+             );
++            if let Some(g) = panel_glass(renderer, surface, loc, scale) {
++                v.push(SpaceRenderElements::Element(Wrap::from(WindowRenderElement::Glass(g))));
++            }
+         }
+     }
+     v
+diff --git a/monolith/native/bedrock/src/round.rs b/monolith/native/bedrock/src/round.rs
+index c739150..163df88 100644
+--- a/monolith/native/bedrock/src/round.rs
++++ b/monolith/native/bedrock/src/round.rs
+@@ -161,6 +161,8 @@ uniform vec2 tex_size;   // the wallpaper's picture, in pixels
+ uniform vec4 src;        // the part of it under the bar (x, y, w, h), in pixels
+ uniform vec2 dst_size;   // the bar on the screen
+ uniform float radius;    // its top corners
++uniform float bottom;    // its bottom ones
++uniform float samples;   // how many round each pixel (48 at most)
+ uniform float blur;      // how far, in the picture's pixels
+ void main() {
+     vec2 p = (v_coords * tex_size - src.xy) * dst_size / src.zw;
+@@ -169,13 +171,18 @@ void main() {
+         vec2 c = vec2(clamp(p.x, radius, dst_size.x - radius), radius);
+         k = clamp(0.5 - (length(p - c) - radius), 0.0, 1.0);
+     }
++    if (bottom > 0.0 && p.y > dst_size.y - bottom) {
++        vec2 c = vec2(clamp(p.x, bottom, dst_size.x - bottom), dst_size.y - bottom);
++        k = clamp(0.5 - (length(p - c) - bottom), 0.0, 1.0);
++    }
+     vec2 px = 1.0 / tex_size;
+     float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+     vec4 acc = vec4(0.0);
+     float sum = 0.0;
+     for (int i = 0; i < 48; i++) {
+         float f = float(i) + 0.5;
+-        float r = sqrt(f / 48.0);
++        if (f > samples) break;
++        float r = sqrt(f / samples);
+         float a = f * 2.3999632 + turn;
+         float w = exp(-2.5 * r * r);
+         acc += texture2D(tex, v_coords + vec2(cos(a), sin(a)) * (r * blur) * px) * w;
+@@ -241,6 +248,8 @@ fn prepare_gles(r: &mut GlesRenderer) {
+         UniformName::new("src", UniformType::_4f),
+         UniformName::new("dst_size", UniformType::_2f),
+         UniformName::new("radius", UniformType::_1f),
++        UniformName::new("bottom", UniformType::_1f),
++        UniformName::new("samples", UniformType::_1f),
+         UniformName::new("blur", UniformType::_1f),
+     ];
+     let g = match r.compile_custom_texture_shader(BLUR, &names) {
+@@ -394,6 +403,12 @@ pub struct Glass<T> {
+     pub geo: Rectangle<i32, Physical>,
+     /// its top corners (physical px)
+     pub radius: f32,
++    /// its bottom ones
++    pub bottom: f32,
++    /// drawn in these boxes alone (physical, from the glass's corner; None: all of it)
++    pub only: Option<std::sync::Arc<Vec<Rectangle<i32, Physical>>>>,
++    /// how many points round each pixel the blur takes (48 at most)
++    pub samples: f32,
+     /// how far, in the picture's pixels
+     pub blur: f32,
+     pub alpha: f32,
+@@ -433,12 +448,25 @@ where
+         if dst.is_empty() || src.size.w <= 0.0 || src.size.h <= 0.0 {
+             return Ok(());
+         }
++        let cut: Vec<Rectangle<i32, Physical>>;
++        let damage = match &self.only {
++            Some(only) => {
++                cut = damage.iter().flat_map(|d| only.iter().filter_map(|b| b.intersection(*d))).collect();
++                if cut.is_empty() {
++                    return Ok(());
++                }
++                &cut[..]
++            }
++            None => damage,
++        };
+         let k = dst.size.w as f32 / self.geo.size.w.max(1) as f32;
+         let u = vec![
+             Uniform::new("tex_size", (self.tex_size.w as f32, self.tex_size.h as f32)),
+             Uniform::new("src", (src.loc.x as f32, src.loc.y as f32, src.size.w as f32, src.size.h as f32)),
+             Uniform::new("dst_size", (dst.size.w as f32, dst.size.h as f32)),
+             Uniform::new("radius", (self.radius * k).min(dst.size.h as f32 / 2.0)),
++            Uniform::new("bottom", (self.bottom * k).min(dst.size.h as f32 / 2.0)),
++            Uniform::new("samples", self.samples),
+             Uniform::new("blur", self.blur),
+         ];
+         if !R::glass_on(frame, u) {
+diff --git a/monolith/native/bedrock/src/shell/element.rs b/monolith/native/bedrock/src/shell/element.rs
+index 3d69798..f27cc5b 100644
+--- a/monolith/native/bedrock/src/shell/element.rs
++++ b/monolith/native/bedrock/src/shell/element.rs
+@@ -458,7 +458,7 @@ impl SpaceElement for WindowElement {
+ 
+ /// the wallpaper under a title bar `bar` (physical, on the screen being drawn), blurred `blur`
+ /// physical px: its part of the wallpaper's picture (None: no wallpaper there, or not drawn yet)
+-fn glass_under<R>(renderer: &mut R, bar: Rectangle<i32, Physical>, radius: f32, blur: f32, alpha: f32, mine: &mut (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>)) -> Option<crate::round::Glass<R::TextureId>>
++pub fn glass_under<R>(renderer: &mut R, bar: Rectangle<i32, Physical>, radius: f32, blur: f32, alpha: f32, mine: &mut (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>)) -> Option<crate::round::Glass<R::TextureId>>
+ where
+     R: Renderer + RoundRenderer,
+     R::TextureId: Clone + Texture + 'static,
+@@ -490,7 +490,7 @@ where
+         mine.1.increment();
+         mine.2 = Some(key);
+     }
+-    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, radius, blur: blur * fx as f32, alpha })
++    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, radius, bottom: 0.0, only: None, samples: 48.0, blur: blur * fx as f32, alpha })
+ }
+ 
+ /// the colour most of a row of a window's picture is (RGBA bytes as read, premultiplied):
+@@ -662,6 +662,18 @@ where
+             C::from(WindowRenderElement::Window(Rounded { inner: e, clip, radius: rad, tex, solid, scale }))
+         };
+         let mut v: Vec<C> = popups.into_iter().map(|e| wrap(e, clip, 0.0)).collect();
++        // (see-through: the blurred wallpaper laid thinly over the window, the same picture as the
++        // window faded over it, but even where an app is made of several surfaces on each other,
++        // and the windows behind don't show)
++        let (through, veil_blur) = self.decoration_state().veil;
++        if through > 0.0 && veil_blur > 0.0 && !geo.is_empty() {
++            let mut st = self.decoration_state();
++            if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha * through, &mut st.veil_over) {
++                g.bottom = rad;
++                g.samples = if veil_blur < 0.5 { 1.0 } else { 16.0 };
++                v.push(C::from(WindowRenderElement::Glass(g)));
++            }
++        }
+         v.extend(surfaces.into_iter().map(|e| wrap(e, clip, rad)));
+         if top > 0 {
+             let look = crate::titlebar::look();
+@@ -731,6 +743,17 @@ where
+                 }
+             }
+         }
++        // (and behind it, for the parts the app leaves see-through itself)
++        if veil_blur > 0.0 && !geo.is_empty() {
++            let mut st = self.decoration_state();
++            if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha, &mut st.veil_behind) {
++                g.bottom = rad;
++                if veil_blur < 0.5 {
++                    g.samples = 1.0;
++                }
++                v.push(C::from(WindowRenderElement::Glass(g)));
++            }
++        }
+         v
+     }
+ }
+diff --git a/monolith/native/bedrock/src/shell/grabs.rs b/monolith/native/bedrock/src/shell/grabs.rs
+index cad3d4e..409bd81 100644
+--- a/monolith/native/bedrock/src/shell/grabs.rs
++++ b/monolith/native/bedrock/src/shell/grabs.rs
+@@ -40,6 +40,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
+     ) {
+         // While the grab is active, no client has pointer focus
+         handle.motion(data, None, event);
++        data.drag_cursor(Some(smithay::input::pointer::CursorIcon::Move));
+ 
+         let delta = event.location - self.start_data.location;
+         let new_location = self.initial_window_location.to_f64() + delta;
+@@ -177,6 +178,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
+     }
+ 
+     fn unset(&mut self, data: &mut AnvilState<BackendData>) {
++        data.drag_cursor(None);
+         self.window.set_held(false);
+         // (Desktop mode: let go at a screen's edge, it takes the half, quarter or whole shown)
+         data.desk_drag_end(&self.window);
+@@ -212,6 +214,12 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for SuperGrab<Ba
+     ) {
+         // While the grab is active, no client has pointer focus
+         handle.motion(data, None, event);
++        data.drag_cursor(match &self.kind {
++            SuperKind::Pan { .. } => Some(smithay::input::pointer::CursorIcon::Grabbing),
++            SuperKind::Swap | SuperKind::Pull { done: true, .. } => Some(smithay::input::pointer::CursorIcon::Move),
++            SuperKind::Grow { .. } => Some(smithay::input::pointer::CursorIcon::EwResize),
++            SuperKind::Pull { .. } => None,
++        });
+         // (Swap: the tile follows the pointer until let go)
+         if let (SuperKind::Swap, Some(w)) = (&self.kind, self.window.clone()) {
+             let at = event.location;
+@@ -375,6 +383,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for SuperGrab<Ba
+     }
+ 
+     fn unset(&mut self, data: &mut AnvilState<BackendData>) {
++        data.drag_cursor(None);
+         if let Some(w) = &self.window {
+             w.set_held(false);
+         }
+@@ -598,6 +607,23 @@ pub enum ResizeState {
+     WaitingForCommit(ResizeData),
+ }
+ 
++impl ResizeEdge {
++    /// the arrows for resizing from this edge or corner
++    pub fn cursor(self) -> smithay::input::pointer::CursorIcon {
++        use smithay::input::pointer::CursorIcon as C;
++        let (l, r, t, b) = (self.intersects(Self::LEFT), self.intersects(Self::RIGHT), self.intersects(Self::TOP), self.intersects(Self::BOTTOM));
++        if (l && t) || (r && b) {
++            C::NwseResize
++        } else if (r && t) || (l && b) {
++            C::NeswResize
++        } else if l || r {
++            C::EwResize
++        } else {
++            C::NsResize
++        }
++    }
++}
++
+ pub struct PointerResizeSurfaceGrab<BackendData: Backend + 'static> {
+     pub start_data: PointerGrabStartData<AnvilState<BackendData>>,
+     pub window: WindowElement,
+@@ -617,6 +643,7 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerResiz
+     ) {
+         // While the grab is active, no client has pointer focus
+         handle.motion(data, None, event);
++        data.drag_cursor(Some(self.edges.cursor()));
+ 
+         // It is impossible to get `min_size` and `max_size` of dead toplevel, so we return early.
+         if !self.window.alive() {
+@@ -748,7 +775,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerResiz
+         &self.start_data
+     }
+ 
+-    fn unset(&mut self, _data: &mut AnvilState<BackendData>) {}
++    fn unset(&mut self, data: &mut AnvilState<BackendData>) {
++        data.drag_cursor(None);
++    }
+ }
+ 
+ pub struct TouchResizeSurfaceGrab<BackendData: Backend + 'static> {
+diff --git a/monolith/native/bedrock/src/shell/mod.rs b/monolith/native/bedrock/src/shell/mod.rs
+index b9c10ce..8d7eba5 100644
+--- a/monolith/native/bedrock/src/shell/mod.rs
++++ b/monolith/native/bedrock/src/shell/mod.rs
+@@ -45,7 +45,7 @@ use crate::{
+     ClientState,
+ };
+ 
+-mod element;
++pub mod element;
+ mod grabs;
+ pub(crate) mod ssd;
+ #[cfg(feature = "xwayland")]
+diff --git a/monolith/native/bedrock/src/shell/ssd.rs b/monolith/native/bedrock/src/shell/ssd.rs
+index 9fc3ad6..dbba55a 100644
+--- a/monolith/native/bedrock/src/shell/ssd.rs
++++ b/monolith/native/bedrock/src/shell/ssd.rs
+@@ -28,6 +28,11 @@ pub struct WindowState {
+     pub edges: [SolidColorBuffer; 4],
+     /// its rounded corners (logical px; 0: square)
+     pub radius: f64,
++    /// how much of the blurred wallpaper shows through it (0: none), and how far it's blurred
++    /// (logical px; 0: no glass at all); its pieces over the window and behind it
++    pub veil: (f32, f32),
++    pub veil_over: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>),
++    pub veil_behind: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>),
+     /// the screen it belongs to (drawn there only: sliding or half off, it doesn't show on the next one)
+     pub home: Option<String>,
+     /// being dragged: drawn on every screen it's over, not its home's alone (else a window
+@@ -371,6 +376,9 @@ impl WindowElement {
+                 border: (0, [0.0; 4]),
+                 edges: Default::default(),
+                 radius: 0.0,
++                veil: (0.0, 0.0),
++                veil_over: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
++                veil_behind: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
+                 home: None,
+                 held: false,
+                 over_full: false,
+@@ -464,6 +472,11 @@ impl WindowElement {
+     pub fn set_radius(&self, radius: f64) {
+         self.decoration_state().radius = radius.max(0.0);
+     }
++
++    /// the blurred wallpaper seen through it (wm.rs: `[look] opacity`): how much, how far blurred
++    pub fn set_veil(&self, through: f32, blur: f32) {
++        self.decoration_state().veil = (through.clamp(0.0, 0.9), blur.clamp(0.0, 200.0));
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/monolith/native/bedrock/src/state.rs b/monolith/native/bedrock/src/state.rs
+index 6fa79d7..d914506 100644
+--- a/monolith/native/bedrock/src/state.rs
++++ b/monolith/native/bedrock/src/state.rs
+@@ -428,7 +428,7 @@ impl<BackendData: Backend> SeatHandler for AnvilState<BackendData> {
+         self.extras.pen_image = false;
+         // (on a window's resize edge its arrows stay: an app under the edge asked as the pointer
+         // came onto it, and the arrows went until the next move. Its own comes back off the edge)
+-        if self.wm.desk.edge_cursor {
++        if self.wm.desk.edge_cursor || self.extras.drag_icon.is_some() {
+             return;
+         }
+         self.cursor_status = image;
+@@ -857,6 +857,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+         let shares = crate::share::init::<BackendData>(&dh);
+         crate::outman::init::<BackendData>(&dh);
+         crate::gamma::init::<BackendData>(&dh);
++        crate::backfx::init::<BackendData>(&dh);
+         TextInputManagerState::new::<Self>(&dh);
+         InputMethodManagerState::new::<Self, _>(&dh, |_client| true);
+         VirtualKeyboardManagerState::new::<Self, _>(&dh, |_client| true);
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index 73f2b0d..8c81b24 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -353,6 +353,8 @@ pub struct Wm {
+     pub look: Look,
+     pub active_color: [f32; 4],
+     pub inactive_color: [f32; 4],
++    /// how solid windows are and how far the wallpaper behind them is blurred, as set now
++    pub seen: config::Seen,
+     pub anim_ms: u64,
+     /// each kind's own time (ms; 0: that one off): a window opening, closing (its picture
+     /// fading), and the windows sliding at a workspace switch. Gliding and resizing: anim_ms
+@@ -443,6 +445,7 @@ impl Wm {
+             look: Look { gap_in: 6, gap_out: 10, border: 2 },
+             active_color: [0.54, 0.71, 0.98, 1.0],
+             inactive_color: [0.27, 0.28, 0.35, 1.0],
++            seen: config::Seen { opacity: 1.0, inactive_opacity: 1.0, blur: 0.0, panel_blur: 0.0 },
+             anim_ms: 400,
+             open_ms: 400,
+             close_ms: 240,
+@@ -500,6 +503,8 @@ impl Wm {
+         self.open_ease = ease(&a.open_ease);
+         self.close_ease = ease(&a.close_ease);
+         self.ws_ease = ease(&a.workspace_ease);
++        self.seen = config::seen(&c.look);
++        crate::render::PANEL_BLUR.with(|b| b.set(self.seen.panel_blur as f32));
+         self.corner = c.look.corner_radius.fixed().or_else(config::monolith_corners).unwrap_or(10.0);
+         self.binds = config::binds(&c);
+         self.quit_key_taken = config::quit_key_taken(&c);
+@@ -1161,6 +1166,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 let flat = fullscreen || (desk && maxed);
+                 w.set_border(if flat { 0 } else { self.wm.look.border }, color);
+                 w.set_radius(if flat { 0.0 } else { self.wm.corner });
++                {
++                    let l = &self.wm.config.look;
++                    let see = self.wm.seen;
++                    let glass = see.opacity < 0.999 || see.inactive_opacity < 0.999 || !l.own_opacity.is_empty();
++                    let solid = if self.wm.focused == Some(p.id) { see.opacity } else { see.inactive_opacity };
++                    let own = !l.own_opacity.is_empty() && { let id = window_names(&w).1; l.own_opacity.iter().any(|a| a.eq_ignore_ascii_case(&id)) };
++                    let through = if own { 0.0 } else { (1.0 - solid) as f32 };
++                    if fullscreen || !glass { w.set_veil(0.0, 0.0) } else { w.set_veil(through, see.blur.max(0.01) as f32) }
++                }
+                 w.set_home(&o.name());
+                 self.wm.leaving.remove(&p.id);
+                 // (the window's own corner there: the space's places are of windows' own boxes, the
+@@ -1329,6 +1343,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         // (corners as Monolith's Roundness: a change in its Settings shows within a second)
+         if self.wm.corner_at.elapsed().as_millis() >= 1000 {
+             self.wm.corner_at = Instant::now();
++            // (and how see-through windows are, and the blurs)
++            let seen = config::seen(&self.wm.config.look);
++            if seen != self.wm.seen {
++                self.wm.seen = seen;
++                crate::render::PANEL_BLUR.with(|b| b.set(seen.panel_blur as f32));
++                self.relayout();
++                crate::redraw::dirty();
++            }
+             if self.wm.config.look.corner_radius.fixed().is_none() {
+                 let now = config::monolith_corners().unwrap_or(10.0);
+                 if (now - self.wm.corner).abs() > 0.01 {
+@@ -2824,6 +2846,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 let start_data = GrabStartData { focus: None, button, location: at };
+                 let grab = SuperGrab { start_data, window: None, kind: SuperKind::Pan { last: at } };
+                 pointer.set_grab(self, grab, serial, Focus::Clear);
++                self.drag_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
+                 return true;
+             }
+             return false;
+@@ -2867,6 +2890,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 // freely)
+                 self.wm_tile_drag(&window, button, at, serial);
+             }
++            self.drag_cursor(Some(smithay::input::pointer::CursorIcon::Move));
+             return true;
+         }
+         if !free {
+@@ -2874,6 +2898,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             self.wm.growing = true;
+             let grab = SuperGrab { start_data, window: Some(window), kind: SuperKind::Grow { last_x: at.x, width } };
+             pointer.set_grab(self, grab, serial, Focus::Clear);
++            self.drag_cursor(Some(smithay::input::pointer::CursorIcon::EwResize));
+             return true;
+         }
+         // (a floating or drifting window: from the corner nearest the pointer. An X11 one too, as
+@@ -2985,6 +3010,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         let start_data = GrabStartData { focus: None, button, location: at };
+         let grab = PointerResizeSurfaceGrab { start_data, window, edges, initial_window_location, initial_window_size, last_window_size: initial_window_size };
+         pointer.set_grab(self, grab, serial, Focus::Clear);
++        self.drag_cursor(Some(edges.cursor()));
+         true
+     }
+ 

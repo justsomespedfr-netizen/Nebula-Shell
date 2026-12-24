@@ -1,0 +1,97 @@
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index cf3bca6..a567ebc 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -206,6 +206,8 @@ pub struct InputConf {
+     /// the window under the pointer gets the keys (not raised), as Umbriel's sloppy focus
+     #[serde(alias = "follows_mouse")]
+     pub focus_follows_mouse: bool,
++    /// with it, on the Canvas: the view glides over to the window too, as Alt+Tab and Super+arrows do
++    pub hover_centers: bool,
+     /// [input.mouse] and [input.touchpad]: libinput's settings for each
+     pub mouse: PointerConf,
+     pub touchpad: PointerConf,
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index abfcb81..363d965 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -294,6 +294,9 @@ pub struct Wm {
+     pub fading: HashMap<u64, (Instant, bool)>,
+     /// the window the pointer was last over: hover focus follows only into another one
+     pub hovered: Option<u64>,
++    /// where the pointer was when a Canvas glide left another window under it: a nudge there takes
++    /// nothing, a real move does
++    pub hover_rest: Option<Point<f64, Logical>>,
+     /// the screen the pointer was last seen on: going over to another one makes that the screen
+     /// the keys act on
+     pub pointer_on: Option<String>,
+@@ -415,6 +418,7 @@ impl Wm {
+             arriving: HashMap::new(),
+             fading: HashMap::new(),
+             hovered: None,
++            hover_rest: None,
+             pointer_on: None,
+             user_launch: None,
+             activated: Vec::new(),
+@@ -1620,13 +1624,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         let id = win_id(&w);
+         // (only on going into another window, as sway and Hyprland: the mouse nudged inside the
+         // one it's on doesn't take the focus back from one picked by the keys (Alt+Tab))
+-        let entered = self.wm.hovered != Some(id);
++        let moved_on = self.wm.hover_rest.is_some_and(|r| (at.x - r.x).hypot(at.y - r.y) > 40.0);
++        let entered = self.wm.hovered != Some(id) || moved_on;
+         self.wm.hovered = Some(id);
+         // (Canvas gliding over to a window: the ones passing under the pointer don't take the keys)
+         if self.wm.mode == Mode::Drift && self.wm.screens.iter().any(|sc| sc.name == o.name() && sc.ws().view.is_some()) {
+             return;
+         }
+-        if !entered || self.wm.focused == Some(id) || !self.wm.windows.contains_key(&id) || self.wm.leaving.contains(&id) {
++        if entered {
++            self.wm.hover_rest = None;
++        }
++        let center = self.wm.config.input.hover_centers && self.wm.mode == Mode::Drift;
++        if !entered || (self.wm.focused == Some(id) && !center) || !self.wm.windows.contains_key(&id) || self.wm.leaving.contains(&id) {
+             return;
+         }
+         if self.wm.mode == Mode::Tiling {
+@@ -1636,7 +1645,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             }
+         }
+         let stack = self.wm.stack.clone();
+-        self.wm_focus(Some(id));
++        if center {
++            self.focus_reveal(id);
++        } else {
++            self.wm_focus(Some(id));
++        }
+         self.wm.stack = stack;
+         self.restack();
+     }
+@@ -2062,6 +2075,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             "quit" | "exit" => self.running.store(false, Ordering::SeqCst),
+             // (an app's global shortcuts taken back: shortcuts.rs)
+             "forget-app-shortcuts" => self.shortcuts_forget(arg)?,
++            // (hover's test: the pointer put at X Y; only with BEDROCK_POINTER_TEST=1)
++            "pointer-test" if std::env::var("BEDROCK_POINTER_TEST").is_ok_and(|v| v == "1") => {
++                let (x, y) = arg.trim().split_once(' ').ok_or("pointer-test X Y")?;
++                let at: Point<f64, Logical> = (x.parse::<f64>().map_err(|e| e.to_string())?, y.parse::<f64>().map_err(|e| e.to_string())?).into();
++                let pointer = self.pointer.clone();
++                let under = self.surface_under(at);
++                pointer.motion(self, under, &smithay::input::pointer::MotionEvent { location: at, serial: SERIAL_COUNTER.next_serial(), time: self.clock.now().as_millis() });
++                pointer.frame(self);
++                self.wm_hover();
++            }
+             // (the watchdog's test: the main loop held for 15 s; only with BEDROCK_WATCHDOG_TEST=1)
+             "watchdog-test" if std::env::var("BEDROCK_WATCHDOG_TEST").is_ok_and(|v| v == "1") => {
+                 std::thread::sleep(Duration::from_secs(15));
+@@ -3991,7 +4014,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         }
+         // (the glide over: the window it left under the pointer isn't one the pointer went into)
+         if settled {
+-            self.wm.hovered = self.window_under(self.pointer.current_location()).map(|(w, _)| win_id(&w));
++            let at = self.pointer.current_location();
++            self.wm.hovered = self.window_under(at).map(|(w, _)| win_id(&w));
++            self.wm.hover_rest = Some(at);
+         }
+     }
+ 

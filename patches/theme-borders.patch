@@ -1,0 +1,308 @@
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index f008951..9766266 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -11,7 +11,7 @@
+ //! gap_in = 6               # between windows
+ //! gap_out = 10             # round the screen's edge
+ //! border = 2
+-//! border_active = "#89b4fa"
++//! border_active = "#89b4fa"   # or "theme" (the default): Monolith's accent, followed live
+ //! border_inactive = "#45475a"
+ //!
+ //! [input]
+@@ -181,8 +181,8 @@ impl Default for LookConf {
+             gap_in: 6,
+             gap_out: 10,
+             border: 2,
+-            border_active: "#89b4fa".into(),
+-            border_inactive: "#45475a".into(),
++            border_active: "theme".into(),
++            border_inactive: "theme".into(),
+             animation_ms: 400,
+             corner_radius: Corners::Word("monolith".into()),
+             opacity: 1.0,
+@@ -575,6 +575,27 @@ pub fn save_outputs(o: &BTreeMap<String, OutputConf>) -> Result<(), String> {
+ }
+ 
+ /// "#rrggbb" or "#rrggbbaa" as a colour (0..1 each)
++/// Monolith's palette as it is now: what "theme" borders are coloured from
++pub fn palette_path() -> Option<std::path::PathBuf> {
++    xdg_home("XDG_STATE_HOME", ".local/state").map(|d| d.join("monolith/shell-palette.json"))
++}
++
++/// the borders' colours in a palette (focused: the accent; the others: the faint outline), as the
++/// shell gives them to kitty. None: not a palette, or half-written
++fn palette_borders(text: &str) -> Option<([f32; 4], [f32; 4])> {
++    let j: serde_json::Value = serde_json::from_str(text).ok()?;
++    let role = |n: &str| {
++        let h = j["colors"][n]["default"]["color"].as_str()?;
++        let c = color(h, [-1.0; 4]);
++        (c[0] >= 0.0).then_some(c)
++    };
++    Some((role("primary")?, role("outline_variant").or_else(|| role("surface_variant"))?))
++}
++
++pub fn theme_borders() -> Option<([f32; 4], [f32; 4])> {
++    palette_borders(&std::fs::read_to_string(palette_path()?).ok()?)
++}
++
+ pub fn color(s: &str, fallback: [f32; 4]) -> [f32; 4] {
+     let h = s.trim().trim_start_matches('#');
+     let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok().map(|b| b as f32 / 255.0);
+@@ -1043,3 +1064,22 @@ mod files_tests {
+         assert!(next.input.keyboard() != new.input.keyboard(), "the reload after would find nothing to do");
+     }
+ }
++
++#[cfg(test)]
++mod theme_border_tests {
++    use super::*;
++    #[test]
++    fn borders_from_the_palette() {
++        let p = r##"{"colors":{"primary":{"default":{"color":"#ff0000"}},"outline_variant":{"default":{"color":"#0000ff"}}}}"##;
++        assert_eq!(palette_borders(p), Some(([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0])));
++        // (half-written, or without the colour: the borders stay as they are)
++        assert_eq!(palette_borders(&p[..40]), None);
++        assert_eq!(palette_borders("{}"), None);
++    }
++    #[test]
++    fn a_colour_of_your_own_still_wins() {
++        let c: Config = toml::from_str("[look]\nborder_active = \"#00ff00\"\n").unwrap();
++        assert_eq!(c.look.border_active, "#00ff00");
++        assert_eq!(c.look.border_inactive, "theme");
++    }
++}
+diff --git a/monolith/native/bedrock/src/lib.rs b/monolith/native/bedrock/src/lib.rs
+index 98e4a28..28e3e22 100644
+--- a/monolith/native/bedrock/src/lib.rs
++++ b/monolith/native/bedrock/src/lib.rs
+@@ -28,6 +28,8 @@ pub mod outman;
+ pub mod lock;
+ pub mod mem;
+ pub mod onefont;
++#[cfg(target_os = "linux")]
++pub mod palwatch;
+ pub mod procinfo;
+ #[cfg(feature = "memprof")]
+ pub mod memprof;
+diff --git a/monolith/native/bedrock/src/palwatch.rs b/monolith/native/bedrock/src/palwatch.rs
+new file mode 100644
+index 0000000..95b9502
+--- /dev/null
++++ b/monolith/native/bedrock/src/palwatch.rs
+@@ -0,0 +1,55 @@
++//! Monolith's palette watched (inotify), so the window borders take a new theme's colours the
++//! moment it's written. The folder is watched, not the file: a new file put in its place would
++//! end a watch on the old one.
++
++use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++
++use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction};
++
++use crate::state::{AnvilState, Backend};
++
++pub fn start<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>) {
++    let Some(path) = crate::config::palette_path() else { return };
++    let (Some(dir), Some(name)) = (path.parent().map(|p| p.to_path_buf()), path.file_name().map(|n| n.to_os_string())) else { return };
++    let _ = std::fs::create_dir_all(&dir);
++    let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) else { return };
++    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
++    if fd < 0 {
++        tracing::warn!("the theme's colours can't be watched: {}", std::io::Error::last_os_error());
++        return;
++    }
++    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++    if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO) } < 0 {
++        tracing::warn!("the theme's colours can't be watched: {}", std::io::Error::last_os_error());
++        return;
++    }
++    let got = handle.insert_source(Generic::new(fd, Interest::READ, Mode::Level), move |_, fd, state| {
++        let mut ours = false;
++        let mut buf = [0u8; 4096];
++        loop {
++            let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
++            if n <= 0 {
++                break;
++            }
++            ours |= names(&buf[..n as usize]).any(|x| x == std::os::unix::ffi::OsStrExt::as_bytes(name.as_os_str()));
++        }
++        if ours {
++            state.recolor_borders();
++        }
++        Ok(PostAction::Continue)
++    });
++    if let Err(e) = got {
++        tracing::warn!("the theme's colours can't be watched: {e}");
++    }
++}
++
++/// the file names in what inotify gave: wd, mask, cookie, len (4 bytes each), then the name
++/// filled up with zeros to len
++fn names(mut b: &[u8]) -> impl Iterator<Item = &[u8]> {
++    std::iter::from_fn(move || {
++        let len = u32::from_ne_bytes(b.get(12..16)?.try_into().ok()?) as usize;
++        let name = b.get(16..16 + len)?;
++        b = &b[16 + len..];
++        Some(name.split(|c| *c == 0).next().unwrap_or(&[]))
++    })
++}
+diff --git a/monolith/native/bedrock/src/state.rs b/monolith/native/bedrock/src/state.rs
+index d914506..4d081ed 100644
+--- a/monolith/native/bedrock/src/state.rs
++++ b/monolith/native/bedrock/src/state.rs
+@@ -907,6 +907,8 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+         let mut wm = wm;
+         if let Some(name) = socket_name.as_deref() {
+             wm.ipc.path = crate::ipc::start(&handle, name);
++            #[cfg(target_os = "linux")]
++            crate::palwatch::start(&handle);
+         }
+         AnvilState {
+             backend_data,
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index 8c81b24..d122b6a 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -485,8 +485,7 @@ impl Wm {
+             _ => {}
+         }
+         self.look = Look { gap_in: c.look.gap_in.max(0), gap_out: c.look.gap_out.max(0), border: c.look.border.clamp(0, 20) };
+-        self.active_color = config::color(&c.look.border_active, [0.54, 0.71, 0.98, 1.0]);
+-        self.inactive_color = config::color(&c.look.border_inactive, [0.27, 0.28, 0.35, 1.0]);
++        self.color_borders(&c.look);
+         // (Settings → Animations: animations.toml, over [look] animation_ms; each kind its own)
+         let a = &c.animations;
+         let base = c.look.animation_ms.min(2000);
+@@ -552,6 +551,14 @@ impl Wm {
+         }
+     }
+ 
++    /// the borders' colours: the config's own, else ("theme") the palette's. A palette that can't be
++    /// read right now leaves them as they are
++    fn color_borders(&mut self, look: &config::LookConf) {
++        let theme = config::theme_borders();
++        self.active_color = config::color(&look.border_active, theme.map_or(self.active_color, |t| t.0));
++        self.inactive_color = config::color(&look.border_inactive, theme.map_or(self.inactive_color, |t| t.1));
++    }
++
+     fn progress(&self, a: &Anim) -> f64 {
+         if a.ms <= 0.0 {
+             return 1.0;
+@@ -606,6 +613,32 @@ impl Wm {
+     }
+ }
+ 
++/// how far a window's whole box (borders and shadow too) goes to be off the screen: up (`d` 1) or
++/// down (-1)
++fn slide_out(b: Rectangle<i32, Logical>, screen: Rectangle<i32, Logical>, d: i32) -> i32 {
++    if d > 0 { b.loc.y + b.size.h - screen.loc.y } else { screen.loc.y + screen.size.h - b.loc.y }
++}
++
++#[cfg(test)]
++mod slide_tests {
++    use super::*;
++    fn r(y: i32, h: i32) -> Rectangle<i32, Logical> {
++        Rectangle::new((100, y).into(), (800, h).into())
++    }
++    #[test]
++    fn a_window_over_the_edge_is_wholly_gone() {
++        let screen = Rectangle::new((0, 0).into(), (2332, 1312).into());
++        for (y, h) in [(42, 1194), (-300, 800), (900, 900), (-200, 2000)] {
++            for d in [1, -1] {
++                let go = slide_out(r(y, h), screen, d).max(screen.size.h);
++                assert!(!r(y - d * go, h).overlaps(screen), "y {y} h {h} d {d}");
++            }
++        }
++        // (as it was: a screen's height left this one's lower part in view)
++        assert!(r(-300 + 1312, 800).overlaps(screen));
++    }
++}
++
+ impl Default for Wm {
+     fn default() -> Self {
+         Wm::new()
+@@ -2612,6 +2645,27 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         }
+     }
+ 
++    /// the theme's palette was written: the borders in its colours now
++    pub fn recolor_borders(&mut self) {
++        let before = (self.wm.active_color, self.wm.inactive_color);
++        let look = self.wm.config.look.clone();
++        self.wm.color_borders(&look);
++        if before == (self.wm.active_color, self.wm.inactive_color) {
++            return;
++        }
++        // (only the colour: nothing is laid out again, a window on its way carries on)
++        for (id, w) in &self.wm.windows {
++            let (width, old) = w.decoration_state().border;
++            if width > 0 {
++                let c = if self.wm.focused == Some(*id) { self.wm.active_color } else { self.wm.inactive_color };
++                if old != c {
++                    w.set_border(width, c);
++                }
++            }
++        }
++        crate::redraw::dirty();
++    }
++
+     pub fn switch_workspace(&mut self, s: usize, to: usize) {
+         if s >= self.wm.screens.len() || to >= layout::WORKSPACES {
+             return;
+@@ -2619,6 +2673,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         self.wm.screen = s;
+         let from_ws = self.wm.screens[s].active;
+         // (the windows shown now, to slide away)
++        let name = self.wm.screens[s].name.clone();
++        let screen = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).unwrap_or_else(|| Rectangle::from_size((1920, 1080).into()));
++        let d = if to > from_ws { 1 } else { -1 };
++        // (how far the slide goes: a screen's height, and more when a window hangs over its top or
++        // bottom, so all of it is gone at the end. It stood there till the slide was over)
++        let mut travel = screen.size.h;
++        let slides = !self.wm.ws_fade;
+         let leaving: Vec<(u64, WindowElement, Point<i32, Logical>)> = if from_ws != to && self.wm.ws_ms > 0 {
+             self.wm.screens[s].wss[from_ws]
+                 .wins
+@@ -2626,6 +2687,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 .filter_map(|x| {
+                     let w = self.wm.windows.get(&x.id)?;
+                     let at = self.space.element_location(w)?;
++                    if slides {
++                        // (one wholly off the screen isn't seen going: the slide would bring it across)
++                        let b = self.space.element_bbox(w)?;
++                        if !b.overlaps(screen) {
++                            return None;
++                        }
++                        travel = travel.max(slide_out(b, screen, d));
++                    }
+                     Some((x.id, w.clone(), at))
+                 })
+                 .collect()
+@@ -2691,14 +2760,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 self.space.map_element(w, at, false);
+             }
+         } else if from_ws != to && self.wm.ws_ms > 0 {
+-            let name = self.wm.screens[s].name.clone();
+-            let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
+-            let d = if to > from_ws { 1 } else { -1 };
+             let start = Instant::now();
++            let mut coming = Vec::new();
+             for id in self.wm.screens[s].ws().wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+                 let Some(w) = self.wm.windows.get(&id).cloned() else { continue };
+                 // (a fullscreen one slides in too: drawn as any window till it's in place)
+-                let Some(at) = self.space.element_location(&w) else { continue };
++                let (Some(at), Some(b)) = (self.space.element_location(&w), self.space.element_bbox(&w)) else { continue };
++                if !b.overlaps(screen) {
++                    continue;
++                }
++                // (it starts where the slide the other way would end)
++                travel = travel.max(slide_out(b, screen, -d));
++                coming.push((id, w, at));
++            }
++            // (and an eighth of the screen past its edge: an easing's slow end is out of sight)
++            let h = travel + screen.size.h / 8;
++            for (id, w, at) in coming {
+                 let from = at + Point::from((0, d * h));
+                 self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0, ms: self.wm.ws_ms as f64, ease: self.wm.ws_ease });
+                 self.space.map_element(w, from, false);

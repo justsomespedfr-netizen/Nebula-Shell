@@ -1,0 +1,137 @@
+diff --git a/monolith/native/bedrock/src/shell/mod.rs b/monolith/native/bedrock/src/shell/mod.rs
+index 1f48984..27ff834 100644
+--- a/monolith/native/bedrock/src/shell/mod.rs
++++ b/monolith/native/bedrock/src/shell/mod.rs
+@@ -259,6 +259,15 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
+ 
+         self.wm_first_size(surface);
+         ensure_initial_configure(surface, &self.space, &mut self.popups);
++        // (an app opened with no screen: it's on none yet, so the above passed it by. It waited for
++        // its first answer for good, blank once a screen was back; now it comes up at its own size,
++        // and is laid out with the rest when there's a screen)
++        if self.space.outputs().next().is_none() {
++            let new = self.wm.windows.values().find(|w| w.wl_surface().as_deref() == Some(surface));
++            if let Some(t) = new.and_then(|w| w.0.toplevel()).filter(|t| !t.is_initial_configure_sent()) {
++                t.send_configure();
++            }
++        }
+         self.layer_keys_on_show(surface);
+     }
+ }
+@@ -314,10 +323,18 @@ impl<BackendData: Backend> WlrLayerShellHandler for AnvilState<BackendData> {
+         _layer: Layer,
+         namespace: String,
+     ) {
+-        let output = wl_output
++        let Some(output) = wl_output
+             .as_ref()
+             .and_then(Output::from_resource)
+-            .unwrap_or_else(|| self.space.outputs().next().unwrap().clone());
++            .or_else(|| self.space.outputs().next().cloned())
++        else {
++            // (no screen at all: the only monitor unplugged or off, and the shell asked for a panel
++            // on it before it heard. Told it's closed, as the protocol has it; the shell makes its
++            // panels anew when a screen is back. It crashed here, and every app went with it)
++            tracing::info!(namespace, "a panel asked for with no screen: closed");
++            surface.send_close();
++            return;
++        };
+         let mut map = layer_map_for_output(&output);
+         map.map_layer(&LayerSurface::new(surface, namespace)).unwrap();
+     }
+diff --git a/monolith/native/bedrock/src/winit.rs b/monolith/native/bedrock/src/winit.rs
+index d85e4fa..70b781d 100644
+--- a/monolith/native/bedrock/src/winit.rs
++++ b/monolith/native/bedrock/src/winit.rs
+@@ -53,7 +53,8 @@ use crate::{drawing::*, render::*};
+ pub const OUTPUT_NAME: &str = "winit";
+ 
+ /// tests only (BEDROCK_TEST_SECOND_SCREEN): the second screen unplugged (1) or plugged in again
+-/// (2), as a monitor switched off and on (`msg test-unplug` / `msg test-plug`)
++/// (2), as a monitor switched off and on (`msg test-unplug` / `msg test-plug`). With
++/// BEDROCK_TEST_NO_SCREENS the first one, so none are left (3), and back (4): `test-unplug-all` / `test-plug-all`
+ static PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+ pub static TEST_PLUG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+ 
+@@ -157,7 +158,7 @@ pub fn run_winit() {
+         size,
+         refresh: 60_000,
+     };
+-    let output = Output::new(
++    let mut output = Output::new(
+         OUTPUT_NAME.to_string(),
+         PhysicalProperties {
+             size: (0, 0).into(),
+@@ -166,7 +167,7 @@ pub fn run_winit() {
+             model: "Winit".into(),
+         },
+     );
+-    let _global = output.create_global::<AnvilState<WinitData>>(&display.handle());
++    let mut global = Some(output.create_global::<AnvilState<WinitData>>(&display.handle()));
+     // (tests only: a second, unshown screen to the right, for moving windows between screens)
+     let second = std::env::var("BEDROCK_TEST_SECOND_SCREEN").is_ok().then(|| {
+         let o2 = Output::new("test-2".into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Test".into(), model: "Second".into() });
+@@ -298,12 +299,38 @@ pub fn run_winit() {
+                 second = Some((o2, g));
+                 info!("test: second screen plugged in");
+             }
++            // (as the real one's connector_disconnected, then device_changed)
++            3 => {
++                if let Some(g) = global.take() {
++                    crate::udev::close_layers(&output);
++                    state.space.unmap_output(&output);
++                    state.display_handle.remove_global::<AnvilState<WinitData>>(g);
++                    // (nothing keeps it, as with a real one: what an app still has of it leads nowhere)
++                    let (was, props) = (output.current_mode(), output.physical_properties());
++                    output = Output::new(OUTPUT_NAME.to_string(), props);
++                    output.change_current_state(was, Some(Transform::Flipped180), None, Some(first_at.into()));
++                    if let Some(m) = was { output.set_preferred(m); }
++                    state.backend_data.damage_tracker = OutputDamageTracker::from_output(&output);
++                    state.fixup_screens();
++                    state.outman_changed();
++                    info!("test: no screens left");
++                }
++            }
++            4 if global.is_none() => {
++                global = Some(output.create_global::<AnvilState<WinitData>>(&state.display_handle));
++                state.backend_data.full_redraw = 4;
++                state.space.map_output(&output, first_at);
++                state.fixup_screens();
++                state.outman_changed();
++                resting = false;
++                info!("test: the screen is back");
++            }
+             _ => {}
+         }
+         let status = winit.dispatch_new_events(|event| match event {
+             WinitEvent::Resized { size, .. } => {
+                 // We only have one output
+-                let output = state.space.outputs().next().unwrap().clone();
++                let Some(output) = state.space.outputs().next().cloned() else { return };
+                 let above = state.space.outputs().nth(1).is_some() && std::env::var("BEDROCK_TEST_SECOND_ABOVE").is_ok();
+                 state.space.map_output(&output, (0, if above { size.h } else { 0 }));
+                 let mode = Mode {
+@@ -343,7 +370,7 @@ pub fn run_winit() {
+         }
+ 
+         // drawing logic
+-        if !resting || rest_at.elapsed() >= crate::redraw::IDLE_POLL {
++        if global.is_some() && (!resting || rest_at.elapsed() >= crate::redraw::IDLE_POLL) {
+             let looked = resting;
+             let moving = state.wm.animating() || state.commits_held(&output);
+             let pass_start = std::time::Instant::now();
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index b9d5bc3..af7d54f 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -2095,6 +2095,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 #[cfg(feature = "winit")]
+                 crate::winit::TEST_PLUG.store(if action == "test-unplug" { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
+             }
++            "test-unplug-all" | "test-plug-all" if std::env::var("BEDROCK_TEST_NO_SCREENS").is_ok() => {
++                #[cfg(feature = "winit")]
++                crate::winit::TEST_PLUG.store(if action == "test-unplug-all" { 3 } else { 4 }, std::sync::atomic::Ordering::SeqCst);
++            }
+             "close" | "window-close" => {
+                 // (a window named: that one, or nothing if it's gone; never the focused one in its place)
+                 let target = if arg.is_empty() { focused } else { Some(parse_win(arg)?) };

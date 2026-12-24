@@ -1,0 +1,48 @@
+diff --git a/monolith/native/strata/src/main.rs b/monolith/native/strata/src/main.rs
+index b2424bc..b8a5606 100644
+--- a/monolith/native/strata/src/main.rs
++++ b/monolith/native/strata/src/main.rs
+@@ -223,8 +223,10 @@ fn main() {
+         start = vec![Place::Dir(ask.folder.clone().filter(|d| d.is_dir()).or_else(|| places::downloads().filter(|_| ask.save)).unwrap_or_else(util::home))];
+     }
+     let title = pick.as_ref().map(|a| a.title.clone()).unwrap_or_else(|| "Strata".into());
++    // (on Bedrock: the size every new window opens at; the file picker, a dialog, keeps its own)
++    let size = if pick.is_none() { bedrock_window_size() } else { None }.unwrap_or([1040.0, 680.0]);
+     let options = eframe::NativeOptions {
+-        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title(title).with_inner_size([1040.0, 680.0]).with_min_inner_size([460.0, 320.0]).with_transparent(true),
++        viewport: egui::ViewportBuilder::default().with_app_id("strata").with_title(title).with_inner_size(size).with_min_inner_size([460.0, 320.0]).with_transparent(true),
+         // (Ctrl+C/X/V come as keys: on files they copy and paste files, in a text field app.rs
+         // turns them back into the text's own copy and paste)
+         clipboard_shortcuts: false,
+@@ -269,3 +271,31 @@ fn main() {
+         std::process::exit(1);
+     }
+ }
++
++/// Bedrock's [look] window_size from its config.toml (None: another desktop, or it isn't set)
++fn bedrock_window_size() -> Option<[f32; 2]> {
++    if std::env::var("XDG_CURRENT_DESKTOP").ok()? != "Bedrock" {
++        return None;
++    }
++    let dir = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute()).unwrap_or_else(|| util::home().join(".config"));
++    window_size_in(&std::fs::read_to_string(dir.join("bedrock/config.toml")).ok()?)
++}
++
++fn window_size_in(conf: &str) -> Option<[f32; 2]> {
++    let mut look = false;
++    for line in conf.lines() {
++        let line = line.split('#').next().unwrap_or("").trim();
++        if line.starts_with('[') {
++            look = line == "[look]";
++        } else if let Some((k, v)) = line.split_once('=').filter(|_| look) {
++            if k.trim() == "window_size" {
++                let n: Vec<f32> = v.trim().strip_prefix('[')?.strip_suffix(']')?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
++                return match n[..] {
++                    [w, h] if w >= 460.0 && h >= 320.0 => Some([w, h]),
++                    _ => None,
++                };
++            }
++        }
++    }
++    None
++}

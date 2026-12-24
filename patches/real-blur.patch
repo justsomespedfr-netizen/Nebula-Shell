@@ -1,0 +1,701 @@
+diff --git a/monolith/native/bedrock/src/behind.rs b/monolith/native/bedrock/src/behind.rs
+new file mode 100644
+index 0000000..5cf9ac1
+--- /dev/null
++++ b/monolith/native/bedrock/src/behind.rs
+@@ -0,0 +1,437 @@
++//! What's really behind a window, blurred: the windows under it and all, not the wallpaper alone.
++//!
++//! A screen is drawn from the back to the front, so when a window's turn comes the picture so far
++//! is what's behind it. That part of it is copied here (`Behind`), made smaller, blurred, and drawn
++//! under the window; and thinly over it, for the ones made see-through (`[look] opacity`).
++//!
++//! The copy is right only where everything under the window was drawn again this frame: elsewhere
++//! the screen still holds the last frame, the window itself in it. So `settle` looks, before a
++//! frame, whether anything under a glass changed; if so all of the glass counts as changed, all
++//! that's under it is drawn again, and it's copied anew. Else the last copy is used.
++//! (And nothing may be left out for being covered by an opaque window: see `on`, round.rs.)
++use std::{
++    cell::{Cell, RefCell},
++    collections::HashMap,
++    hash::{Hash, Hasher},
++    rc::Rc,
++    sync::Arc,
++};
++
++use smithay::{
++    backend::{
++        allocator::Fourcc,
++        renderer::{
++            element::{Element, Id, RenderElement},
++            gles::{ffi, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform},
++            utils::CommitCounter,
++            Offscreen, Texture,
++        },
++    },
++    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform},
++};
++
++use crate::round::RoundRenderer;
++
++thread_local! {
++    /// `[look] blur_windows`
++    pub static WANTED: Cell<bool> = const { Cell::new(true) };
++    static ON: Cell<bool> = const { Cell::new(false) };
++    /// this frame's glasses, by their element
++    static LIST: RefCell<HashMap<Id, Shared>> = RefCell::new(HashMap::new());
++}
++
++/// whether windows are drawn this way in the frame being made
++pub fn on() -> bool {
++    ON.with(|o| o.get())
++}
++/// a frame begins
++pub fn begin(on: bool) {
++    ON.with(|o| o.set(on && WANTED.with(|w| w.get())));
++    LIST.with(|l| l.borrow_mut().clear());
++}
++
++pub type Shared = Rc<RefCell<Behind>>;
++
++/// a window's copy of what's behind it, from one frame to the next
++#[derive(Debug, Default)]
++pub struct Behind {
++    commit: CommitCounter,
++    /// what was under it, and how it was asked for, at the last look
++    seen: Option<u64>,
++    /// the copy was made for this
++    taken: Option<CommitCounter>,
++    /// where on the screen it was taken
++    part: Rectangle<i32, Physical>,
++    /// each half the size of the one before; the last one is blurred, through `aside`
++    steps: Vec<GlesTexture>,
++    aside: Option<GlesTexture>,
++    made: Option<(Size<i32, Physical>, u32, usize)>,
++}
++
++/// how many times smaller (as a power of two) it's blurred: enough that a wide blur costs little
++fn halvings(blur: f32) -> u32 {
++    (sigma(blur) / 2.2).max(1.0).log2().floor().clamp(0.0, 3.0) as u32
++}
++/// a blur's strength as the old one looked (a disc `blur` wide, thinning out)
++fn sigma(blur: f32) -> f32 {
++    blur * 0.42
++}
++
++/// the copy's textures made ready (false: this GPU can't)
++pub fn prepare_gles(r: &mut GlesRenderer, s: &Shared, size: Size<i32, Physical>, blur: f32) -> bool {
++    if size.w <= 0 || size.h <= 0 || size.w > 16384 || size.h > 16384 || !r.capabilities().contains(&Capability::Blit) || program(r).is_none() {
++        return false;
++    }
++    let n = halvings(blur);
++    let ctx = r.egl_context().get_context_handle() as usize;
++    let mut b = s.borrow_mut();
++    if b.made == Some((size, n, ctx)) {
++        return true;
++    }
++    let mut make = |k: u32| -> Option<GlesTexture> {
++        let s: Size<i32, Buffer> = (((size.w + (1 << k) - 1) >> k).max(1), ((size.h + (1 << k) - 1) >> k).max(1)).into();
++        match r.create_buffer(Fourcc::Abgr8888, s) {
++            Ok(t) => Some(t),
++            Err(e) => {
++                tracing::warn!("blur behind windows: no texture: {e}");
++                None
++            }
++        }
++    };
++    let steps: Option<Vec<_>> = (n.min(1)..=n).map(&mut make).collect();
++    let aside = make(n);
++    let (Some(steps), Some(aside)) = (steps, aside) else { return false };
++    b.steps = steps;
++    b.aside = Some(aside);
++    b.made = Some((size, n, ctx));
++    // (nothing in them yet: all of what's under is drawn again)
++    b.taken = None;
++    b.seen = None;
++    true
++}
++
++/// the blur's own program, along one side at a time, kept with its GL context
++struct Program(Option<(u32, i32, i32, i32)>);
++
++const VERTEX: &str = "#version 300 es
++out vec2 at;
++void main() {
++    at = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
++    gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
++}
++";
++const FRAGMENT: &str = "#version 300 es
++precision highp float;
++uniform sampler2D tex;
++uniform vec2 along;   // one pixel that way
++uniform float sigma;  // in pixels
++in vec2 at;
++out vec4 colour;
++void main() {
++    vec3 sum = texture(tex, at).rgb;
++    float all = 1.0;
++    int n = int(min(ceil(sigma * 2.6), 48.0));
++    for (int i = 1; i <= n; i += 2) {
++        // (two pixels with one look between them)
++        float a = float(i), b = a + 1.0;
++        float wa = exp(-0.5 * a * a / (sigma * sigma)), wb = exp(-0.5 * b * b / (sigma * sigma));
++        float w = wa + wb, d = (a * wa + b * wb) / w;
++        sum += (texture(tex, at + along * d).rgb + texture(tex, at - along * d).rgb) * w;
++        all += 2.0 * w;
++    }
++    colour = vec4(sum / all, 1.0);
++}
++";
++
++unsafe fn compile(gl: &ffi::Gles2) -> Result<(u32, i32, i32, i32), String> {
++    let shader = |kind: u32, text: &str| -> Result<u32, String> {
++        let s = gl.CreateShader(kind);
++        gl.ShaderSource(s, 1, &(text.as_ptr() as *const _), &(text.len() as i32));
++        gl.CompileShader(s);
++        let mut ok = 0;
++        gl.GetShaderiv(s, ffi::COMPILE_STATUS, &mut ok);
++        if ok == 0 {
++            let (mut log, mut n) = (vec![0u8; 1024], 0);
++            gl.GetShaderInfoLog(s, 1024, &mut n, log.as_mut_ptr() as *mut _);
++            gl.DeleteShader(s);
++            return Err(String::from_utf8_lossy(&log[..n.max(0) as usize]).into_owned());
++        }
++        Ok(s)
++    };
++    let v = shader(ffi::VERTEX_SHADER, VERTEX)?;
++    let f = shader(ffi::FRAGMENT_SHADER, FRAGMENT).inspect_err(|_| gl.DeleteShader(v))?;
++    let p = gl.CreateProgram();
++    gl.AttachShader(p, v);
++    gl.AttachShader(p, f);
++    gl.LinkProgram(p);
++    gl.DeleteShader(v);
++    gl.DeleteShader(f);
++    let mut ok = 0;
++    gl.GetProgramiv(p, ffi::LINK_STATUS, &mut ok);
++    if ok == 0 {
++        gl.DeleteProgram(p);
++        return Err("it didn't link".into());
++    }
++    let u = |n: &std::ffi::CStr| gl.GetUniformLocation(p, n.as_ptr() as *const _);
++    Ok((p, u(c"tex"), u(c"along"), u(c"sigma")))
++}
++
++fn program(r: &mut GlesRenderer) -> Option<u32> {
++    if r.egl_context().user_data().get::<Program>().is_none() {
++        let p = match r.with_context(|gl| unsafe { compile(gl) }) {
++            Ok(Ok(p)) => Some(p),
++            Ok(Err(e)) => {
++                tracing::warn!("blur behind windows: the shader didn't compile: {e}");
++                None
++            }
++            Err(e) => {
++                tracing::warn!("blur behind windows: {e}");
++                None
++            }
++        };
++        r.egl_context().user_data().insert_if_missing(|| Program(p));
++    }
++    r.egl_context().user_data().get::<Program>().and_then(|p| p.0).map(|p| p.0)
++}
++
++/// before a frame is drawn: every glass under which something changed is to be copied anew, the
++/// back ones first (a glass that changes is a change to those over it). `elements`: front first
++pub fn settle<E: Element>(elements: &[E], scale: f64) {
++    if !on() {
++        return;
++    }
++    let scale = Scale::from(scale);
++    LIST.with(|l| {
++        let list = l.borrow();
++        if list.is_empty() {
++            return;
++        }
++        let geo: Vec<_> = elements.iter().map(|e| e.geometry(scale)).collect();
++        for i in (0..elements.len()).rev() {
++            let Some(s) = list.get(elements[i].id()) else { continue };
++            let mut h = std::collections::hash_map::DefaultHasher::new();
++            let put = |h: &mut std::collections::hash_map::DefaultHasher, g: Rectangle<i32, Physical>| (g.loc.x, g.loc.y, g.size.w, g.size.h).hash(h);
++            put(&mut h, geo[i]);
++            for j in i + 1..elements.len() {
++                if !geo[j].overlaps(geo[i]) {
++                    continue;
++                }
++                let e = &elements[j];
++                e.id().hash(&mut h);
++                e.current_commit().distance(Some(CommitCounter::from(0))).hash(&mut h);
++                e.alpha().to_bits().hash(&mut h);
++                put(&mut h, geo[j]);
++            }
++            let now = Some(h.finish());
++            let mut b = s.borrow_mut();
++            if b.seen != now {
++                b.seen = now;
++                b.commit.increment();
++            }
++        }
++    });
++}
++
++/// what's behind a window, drawn blurred in its shape
++#[derive(Debug, Clone)]
++pub struct Glass {
++    pub id: Id,
++    pub state: Shared,
++    /// it copies what's there first (the one over the window uses the copy of the one under it)
++    pub takes: bool,
++    pub geo: Rectangle<i32, Physical>,
++    pub radius: f32,
++    pub bottom: f32,
++    pub only: Option<Arc<Vec<Rectangle<i32, Physical>>>>,
++    /// physical px
++    pub blur: f32,
++    pub alpha: f32,
++}
++
++/// a glass at `geo` (None: not this way, the wallpaper's then)
++pub fn glass<R: RoundRenderer>(r: &mut R, state: &Shared, id: &Id, takes: bool, geo: Rectangle<i32, Physical>, radius: f32, blur: f32, alpha: f32) -> Option<Glass> {
++    if !on() || geo.is_empty() || !r.behind_prepare(state, geo.size, blur) {
++        return None;
++    }
++    if takes {
++        LIST.with(|l| l.borrow_mut().insert(id.clone(), state.clone()));
++    }
++    Some(Glass { id: id.clone(), state: state.clone(), takes, geo, radius, bottom: radius, only: None, blur, alpha })
++}
++
++impl Element for Glass {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++    fn current_commit(&self) -> CommitCounter {
++        self.state.borrow().commit
++    }
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        Rectangle::from_size((self.geo.size.w as f64, self.geo.size.h as f64).into())
++    }
++    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.geo
++    }
++    fn alpha(&self) -> f32 {
++        self.alpha
++    }
++}
++
++impl<R: RoundRenderer> RenderElement<R> for Glass {
++    fn draw(&self, frame: &mut R::Frame<'_, '_>, src: Rectangle<f64, Buffer>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], _opaque: &[Rectangle<i32, Physical>]) -> Result<(), R::Error> {
++        if dst.is_empty() || src.size.w <= 0.0 || src.size.h <= 0.0 {
++            return Ok(());
++        }
++        R::behind_draw(frame, self, src, dst, damage)
++    }
++}
++
++/// `dst`, a part `src` of the glass, drawn: copied first if it's to be
++pub fn draw_gles(f: &mut GlesFrame<'_, '_>, g: &Glass, src: Rectangle<f64, Buffer>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
++    // (all of the glass where it's drawn now: smaller on a zoomed canvas, and `dst` only the part
++    // of it on the screen)
++    let (kx, ky) = (dst.size.w as f64 / src.size.w, dst.size.h as f64 / src.size.h);
++    let whole = Rectangle::<i32, Physical>::new(
++        ((dst.loc.x as f64 - src.loc.x * kx).round() as i32, (dst.loc.y as f64 - src.loc.y * ky).round() as i32).into(),
++        ((g.geo.size.w as f64 * kx).round() as i32, (g.geo.size.h as f64 * ky).round() as i32).into(),
++    );
++    let mut b = g.state.borrow_mut();
++    if g.takes {
++        let mut all = || {
++            let shown = match screen(f) {
++                Some(s) => dst.intersection(s).unwrap_or_default(),
++                None => return false,
++            };
++            !shown.is_empty() && Rectangle::subtract_rects_many([shown], damage.iter().map(|d| Rectangle::new(d.loc + dst.loc, d.size))).is_empty()
++        };
++        if b.taken != Some(b.commit) || all() {
++            take(f, &mut b, dst, g.blur * kx as f32)?;
++        }
++    }
++    let part = b.part;
++    if b.taken.is_none() || part.is_empty() {
++        return Ok(());
++    }
++    let Some(tex) = b.steps.last().cloned() else { return Ok(()) };
++    let ts = tex.size();
++    let (tx, ty) = (ts.w as f64 / part.size.w as f64, ts.h as f64 / part.size.h as f64);
++    let from = Rectangle::<f64, Buffer>::new(
++        ((whole.loc.x - part.loc.x) as f64 * tx, (whole.loc.y - part.loc.y) as f64 * ty).into(),
++        (whole.size.w as f64 * tx, whole.size.h as f64 * ty).into(),
++    );
++    // (what's to be drawn, from the whole glass's corner)
++    let off = dst.loc - whole.loc;
++    let mut boxes: Vec<Rectangle<i32, Physical>> = damage.iter().map(|d| Rectangle::new(d.loc + off, d.size)).collect();
++    if let Some(only) = &g.only {
++        let only: Vec<_> = only.iter().map(|o| if kx == 1.0 && ky == 1.0 { *o } else { o.to_f64().upscale(Scale { x: kx, y: ky }).to_i32_round() }).collect();
++        boxes = boxes.iter().flat_map(|d| only.iter().filter_map(|o| o.intersection(*d))).collect();
++    }
++    if boxes.is_empty() {
++        return Ok(());
++    }
++    let soft = g.blur > 0.5;
++    let u = vec![
++        Uniform::new("tex_size", (ts.w as f32, ts.h as f32)),
++        Uniform::new("src", (from.loc.x as f32, from.loc.y as f32, from.size.w as f32, from.size.h as f32)),
++        Uniform::new("dst_size", (whole.size.w as f32, whole.size.h as f32)),
++        Uniform::new("radius", (g.radius * kx as f32).min(whole.size.h as f32 / 2.0)),
++        Uniform::new("bottom", (g.bottom * kx as f32).min(whole.size.h as f32 / 2.0)),
++        // (a few looks close by, a little different each pixel: no bands, no squares)
++        Uniform::new("samples", if soft { 4.0f32 } else { 1.0 }),
++        Uniform::new("blur", if soft { 1.2f32 } else { 0.0 }),
++    ];
++    if !crate::round::glass_gles(f, u) {
++        return Ok(());
++    }
++    let r = f.render_texture_from_to(&tex, from, whole, &boxes, &[], Transform::Normal, g.alpha, None, &[]);
++    f.clear_tex_program_override();
++    r
++}
++
++/// the screen, as it's drawn on
++fn screen(f: &mut GlesFrame<'_, '_>) -> Option<Rectangle<i32, Physical>> {
++    let mut v = [0i32; 4];
++    f.with_context(|gl| unsafe { gl.GetIntegerv(ffi::VIEWPORT, v.as_mut_ptr()) }).ok()?;
++    Some(Rectangle::from_size((v[2], v[3]).into()))
++}
++
++/// what's drawn so far at `dst` copied, smaller, and blurred
++fn take(f: &mut GlesFrame<'_, '_>, b: &mut Behind, dst: Rectangle<i32, Physical>, blur: f32) -> Result<(), GlesError> {
++    let Some(part) = screen(f).and_then(|s| dst.intersection(s)) else { return Ok(()) };
++    let Some((p, u_tex, u_along, u_sigma)) = f.egl_context().user_data().get::<Program>().and_then(|p| p.0) else { return Ok(()) };
++    let m = *f.projection();
++    // (a screen on its side: not copied so; begin() leaves it out)
++    if m[1].abs() > 1e-9 || m[3].abs() > 1e-9 {
++        return Ok(());
++    }
++    let sizes: Vec<_> = b.steps.iter().map(|t| (t.tex_id(), t.size())).collect();
++    let (Some(&(last, ls)), Some(aside)) = (sizes.last(), b.aside.as_ref().map(|t| t.tex_id())) else { return Ok(()) };
++    f.with_context(|gl| unsafe {
++        let (mut draw, mut read, mut view) = (0, 0, [0i32; 4]);
++        gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
++        gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
++        gl.GetIntegerv(ffi::VIEWPORT, view.as_mut_ptr());
++        let (scissor, blend) = (gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE, gl.IsEnabled(ffi::BLEND) == ffi::TRUE);
++        gl.Disable(ffi::SCISSOR_TEST);
++        gl.Disable(ffi::BLEND);
++        let px = |x: i32, y: i32| {
++            let (nx, ny) = (m[0] * x as f32 + m[6], m[4] * y as f32 + m[7]);
++            (view[0] + ((nx + 1.0) * 0.5 * view[2] as f32).round() as i32, view[1] + ((ny + 1.0) * 0.5 * view[3] as f32).round() as i32)
++        };
++        let mut fb = [0u32; 2];
++        gl.GenFramebuffers(2, fb.as_mut_ptr());
++        let hold = |target: u32, fb: u32, tex: u32| {
++            gl.BindFramebuffer(target, fb);
++            gl.FramebufferTexture2D(target, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
++        };
++        // the picture so far (its top row first), then each half from the one before
++        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, draw as u32);
++        let (a, z) = (px(part.loc.x, part.loc.y), px(part.loc.x + part.size.w, part.loc.y + part.size.h));
++        for (k, (tex, s)) in sizes.iter().enumerate() {
++            hold(ffi::DRAW_FRAMEBUFFER, fb[0], *tex);
++            if k == 0 {
++                gl.BlitFramebuffer(a.0, a.1, z.0, z.1, 0, 0, s.w, s.h, ffi::COLOR_BUFFER_BIT, ffi::LINEAR);
++            } else {
++                let (tex, from) = sizes[k - 1];
++                hold(ffi::READ_FRAMEBUFFER, fb[1], tex);
++                gl.BlitFramebuffer(0, 0, from.w, from.h, 0, 0, s.w, s.h, ffi::COLOR_BUFFER_BIT, ffi::LINEAR);
++            }
++        }
++        if blur > 0.5 {
++            gl.UseProgram(p);
++            gl.ActiveTexture(ffi::TEXTURE0);
++            gl.Uniform1i(u_tex, 0);
++            gl.Viewport(0, 0, ls.w, ls.h);
++            // (a part cut off by the screen's edge fills the textures too: each side by its own measure)
++            let (sx, sy) = (sigma(blur) * ls.w as f32 / part.size.w as f32, sigma(blur) * ls.h as f32 / part.size.h as f32);
++            for (from, to, along, s) in [(last, aside, (1.0 / ls.w as f32, 0.0), sx), (aside, last, (0.0, 1.0 / ls.h as f32), sy)] {
++                hold(ffi::DRAW_FRAMEBUFFER, fb[0], to);
++                gl.BindTexture(ffi::TEXTURE_2D, from);
++                for (k, v) in [(ffi::TEXTURE_MIN_FILTER, ffi::LINEAR), (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR), (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE), (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE)] {
++                    gl.TexParameteri(ffi::TEXTURE_2D, k, v as i32);
++                }
++                gl.Uniform2f(u_along, along.0, along.1);
++                gl.Uniform1f(u_sigma, s.max(0.3));
++                gl.DrawArrays(ffi::TRIANGLES, 0, 3);
++            }
++        } else {
++            gl.BindTexture(ffi::TEXTURE_2D, last);
++            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
++            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
++        }
++        gl.BindTexture(ffi::TEXTURE_2D, 0);
++        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
++        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
++        gl.DeleteFramebuffers(2, fb.as_ptr());
++        gl.Viewport(view[0], view[1], view[2], view[3]);
++        if scissor {
++            gl.Enable(ffi::SCISSOR_TEST);
++        }
++        if blend {
++            gl.Enable(ffi::BLEND);
++        }
++    })?;
++    b.part = part;
++    b.taken = Some(b.commit);
++    Ok(())
++}
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index a567ebc..90fb004 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -61,6 +61,9 @@ pub struct LookConf {
+     pub inactive_opacity: f64,
+     /// how far that wallpaper is blurred (logical px)
+     pub blur: f64,
++    /// blurred behind windows and panels: what's really there, other windows and all (behind.rs).
++    /// false: the wallpaper alone
++    pub blur_windows: bool,
+     /// apps that see to their own see-through background (their app ids): only blurred behind
+     pub own_opacity: Vec<String>,
+     /// Canvas: the size every new window opens at, [width, height] (none: the one it picks).
+@@ -191,6 +194,7 @@ impl Default for LookConf {
+             opacity: 1.0,
+             inactive_opacity: 1.0,
+             blur: 32.0,
++            blur_windows: true,
+             own_opacity: Vec::new(),
+             window_size: None,
+         }
+diff --git a/monolith/native/bedrock/src/lib.rs b/monolith/native/bedrock/src/lib.rs
+index 28e3e22..b8f9414 100644
+--- a/monolith/native/bedrock/src/lib.rs
++++ b/monolith/native/bedrock/src/lib.rs
+@@ -35,6 +35,7 @@ pub mod procinfo;
+ pub mod memprof;
+ pub mod screencopy;
+ pub mod backfx;
++pub mod behind;
+ pub mod gamma;
+ pub mod share;
+ pub mod shortbus;
+diff --git a/monolith/native/bedrock/src/render.rs b/monolith/native/bedrock/src/render.rs
+index f175168..a9861d2 100644
+--- a/monolith/native/bedrock/src/render.rs
++++ b/monolith/native/bedrock/src/render.rs
+@@ -151,6 +151,7 @@ where
+     R: Renderer + ImportAll + ImportMem + RoundRenderer,
+     R::TextureId: Clone + Send + 'static,
+ {
++    crate::behind::begin(false);
+     // (locked: the lock screen's surface alone, over black; the pointer stays)
+     if let Some(view) = crate::lock::view_of(output) {
+         let scale = output.current_scale().fractional_scale();
+@@ -206,6 +207,9 @@ where
+             .collect::<Vec<_>>();
+         (elements, CLEAR_COLOR_FULLSCREEN)
+     } else {
++        // (a screen on its side: the wallpaper's blur there)
++        use smithay::utils::Transform as T;
++        crate::behind::begin(matches!(output.current_transform(), T::Normal | T::_180 | T::Flipped | T::Flipped180));
+         let mut output_render_elements = custom_elements
+             .into_iter()
+             .map(OutputRenderElements::from)
+@@ -244,6 +248,7 @@ where
+         let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background]);
+         output_render_elements.extend(lower.into_iter().map(OutputRenderElements::Space));
+         WALL.with(|w| *w.borrow_mut() = None);
++        crate::behind::settle(&output_render_elements, output.current_scale().fractional_scale());
+ 
+         (output_render_elements, CLEAR_COLOR)
+     }
+@@ -492,7 +497,7 @@ thread_local! {
+ }
+ 
+ /// the blurred wallpaper behind a panel, in the shape the panel asked for (backfx.rs)
+-fn panel_glass<R>(renderer: &mut R, surface: &LayerSurface, loc: Point<i32, Logical>, scale: f64) -> Option<crate::round::Glass<R::TextureId>>
++fn panel_glass<R>(renderer: &mut R, surface: &LayerSurface, loc: Point<i32, Logical>, scale: f64) -> Option<WindowRenderElement<R>>
+ where
+     R: Renderer + ImportAll + ImportMem + RoundRenderer,
+     R::TextureId: Clone + Send + 'static,
+@@ -525,15 +530,25 @@ where
+         mine.under.1.increment();
+         mine.shape = shape;
+     }
+-    let glass = crate::shell::element::glass_under::<R>(renderer, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0, &mut mine.under);
++    let real = with_states(surface.wl_surface(), |s| {
++        s.data_map.insert_if_missing(crate::behind::Shared::default);
++        s.data_map.get::<crate::behind::Shared>().cloned()
++    });
++    let real = real.and_then(|s| crate::behind::glass(renderer, &s, &mine.under.0, true, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0));
++    let glass = if real.is_some() { None } else { crate::shell::element::glass_under::<R>(renderer, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0, &mut mine.under) };
+     with_states(surface.wl_surface(), |s| {
+         if let Some(p) = s.data_map.get::<crate::backfx::PanelGlass>() {
+             *p.0.lock().unwrap() = Some(mine);
+         }
+     });
++    let only = Some(std::sync::Arc::new(only));
++    if let Some(mut g) = real {
++        g.only = only;
++        return Some(WindowRenderElement::Behind(g));
++    }
+     let mut glass = glass?;
+-    glass.only = Some(std::sync::Arc::new(only));
+-    Some(glass)
++    glass.only = only;
++    Some(WindowRenderElement::Glass(glass))
+ }
+ 
+ /// a screen's wallpaper: the front panel on its background layer that covers the screen
+@@ -596,7 +611,7 @@ where
+                 .map(SpaceRenderElements::Surface),
+             );
+             if let Some(g) = panel_glass(renderer, surface, loc, scale) {
+-                v.push(SpaceRenderElements::Element(Wrap::from(WindowRenderElement::Glass(g))));
++                v.push(SpaceRenderElements::Element(Wrap::from(g)));
+             }
+         }
+     }
+diff --git a/monolith/native/bedrock/src/round.rs b/monolith/native/bedrock/src/round.rs
+index 163df88..fbed3f5 100644
+--- a/monolith/native/bedrock/src/round.rs
++++ b/monolith/native/bedrock/src/round.rs
+@@ -279,7 +279,7 @@ fn fill_gles(f: &mut GlesFrame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &
+     f.render_pixel_shader_to(&b, Rectangle::from_size(size.to_f64()), dst, size, Some(damage), alpha, u).map(|_| true)
+ }
+ 
+-fn glass_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
++pub(crate) fn glass_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
+     let Some(p) = f.egl_context().user_data().get::<RoundProgram>().and_then(|p| p.3.clone()) else {
+         return false;
+     };
+@@ -322,6 +322,9 @@ pub trait RoundRenderer: Renderer {
+     fn round_fill(frame: &mut Self::Frame<'_, '_>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: &[Uniform<'_>]) -> Result<bool, Self::Error>;
+     /// the next textures drawn blurred (the title bar's glass; round_off after)
+     fn glass_on(frame: &mut Self::Frame<'_, '_>, u: Vec<Uniform<'static>>) -> bool;
++    /// behind.rs: the textures for what's behind a window (false: not on this GPU)
++    fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool;
++    fn behind_draw(frame: &mut Self::Frame<'_, '_>, g: &crate::behind::Glass, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), Self::Error>;
+     /// a part of a texture read back to memory: started now, read with sample_read later
+     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>>;
+     /// what it read (RGBA bytes, and whether the alpha in them means anything)
+@@ -347,6 +350,12 @@ impl RoundRenderer for GlesRenderer {
+     fn glass_on(frame: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
+         glass_gles(frame, u)
+     }
++    fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool {
++        crate::behind::prepare_gles(self, state, size, blur)
++    }
++    fn behind_draw(frame: &mut GlesFrame<'_, '_>, g: &crate::behind::Glass, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
++        crate::behind::draw_gles(frame, g, src, dst, damage)
++    }
+     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
+         sample_start_gles(self, tex, region)
+     }
+@@ -376,6 +385,12 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
+     fn glass_on(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, u: Vec<Uniform<'static>>) -> bool {
+         glass_gles(frame.as_mut(), u)
+     }
++    fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool {
++        crate::behind::prepare_gles(self.as_mut(), state, size, blur)
++    }
++    fn behind_draw(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, g: &crate::behind::Glass, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), MultiError<Gbm, Gbm>> {
++        crate::behind::draw_gles(frame.as_mut(), g, src, dst, damage).map_err(MultiError::Render)
++    }
+     fn sample_start(&mut self, tex: &Self::TextureId, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
+         use smithay::backend::renderer::ExportMem;
+         // (a texture on this GPU: read here, through the multi-GPU renderer's own read)
+@@ -581,6 +596,10 @@ impl<E: Element> Element for Rounded<E> {
+         self.inner.damage_since(scale, commit)
+     }
+     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
++        // (what's under a window is blurred behind it, or behind one over it: all of it is drawn)
++        if crate::behind::on() {
++            return OpaqueRegions::default();
++        }
+         // (the cut corners see through: not opaque there)
+         let regions = self.inner.opaque_regions(scale);
+         if self.radius <= 0.0 {
+diff --git a/monolith/native/bedrock/src/shell/element.rs b/monolith/native/bedrock/src/shell/element.rs
+index f27cc5b..ec99d65 100644
+--- a/monolith/native/bedrock/src/shell/element.rs
++++ b/monolith/native/bedrock/src/shell/element.rs
+@@ -580,6 +580,7 @@ render_elements!(
+     Ring=RoundBorder,
+     Ghost=crate::round::Rounded<crate::ghost::GhostElement<R>>,
+     Title=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<R>,
++    Behind=crate::behind::Glass,
+     Glass=crate::round::Glass<<R as smithay::backend::renderer::RendererSuper>::TextureId>,
+ );
+ 
+@@ -592,6 +593,7 @@ impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
+             Self::Ghost(_) => f.write_str("Ghost"),
+             Self::Title(_) => f.write_str("Title"),
+             Self::Glass(_) => f.write_str("Glass"),
++            Self::Behind(_) => f.write_str("Behind"),
+             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
+         }
+     }
+@@ -668,7 +670,9 @@ where
+         let (through, veil_blur) = self.decoration_state().veil;
+         if through > 0.0 && veil_blur > 0.0 && !geo.is_empty() {
+             let mut st = self.decoration_state();
+-            if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha * through, &mut st.veil_over) {
++            if let Some(g) = crate::behind::glass(renderer, &st.behind.0, &st.veil_over.0, false, clip, rad, veil_blur * scale.x as f32, alpha * through) {
++                v.push(C::from(WindowRenderElement::Behind(g)));
++            } else if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha * through, &mut st.veil_over) {
+                 g.bottom = rad;
+                 g.samples = if veil_blur < 0.5 { 1.0 } else { 16.0 };
+                 v.push(C::from(WindowRenderElement::Glass(g)));
+@@ -692,7 +696,10 @@ where
+             if blur > 0.0 {
+                 let bar = Rectangle::new(bar_at, Size::<i32, Logical>::from((geo.size.w, top)).to_physical_precise_round(scale));
+                 let corner = if st.header_bar.maxed { 0.0 } else { rad };
+-                if let Some(g) = glass_under::<R>(renderer, bar, corner, blur * scale.x as f32, alpha, &mut st.header_bar.glass) {
++                if let Some(mut g) = crate::behind::glass(renderer, &st.behind.1, &st.header_bar.glass.0, true, bar, corner, blur * scale.x as f32, alpha) {
++                    g.bottom = 0.0;
++                    v.push(C::from(WindowRenderElement::Behind(g)));
++                } else if let Some(g) = glass_under::<R>(renderer, bar, corner, blur * scale.x as f32, alpha, &mut st.header_bar.glass) {
+                     v.push(C::from(WindowRenderElement::Glass(g)));
+                 }
+             }
+@@ -746,7 +753,9 @@ where
+         // (and behind it, for the parts the app leaves see-through itself)
+         if veil_blur > 0.0 && !geo.is_empty() {
+             let mut st = self.decoration_state();
+-            if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha, &mut st.veil_behind) {
++            if let Some(g) = crate::behind::glass(renderer, &st.behind.0, &st.veil_behind.0, true, clip, rad, veil_blur * scale.x as f32, alpha) {
++                v.push(C::from(WindowRenderElement::Behind(g)));
++            } else if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha, &mut st.veil_behind) {
+                 g.bottom = rad;
+                 if veil_blur < 0.5 {
+                     g.samples = 1.0;
+diff --git a/monolith/native/bedrock/src/shell/ssd.rs b/monolith/native/bedrock/src/shell/ssd.rs
+index dbba55a..f3f701e 100644
+--- a/monolith/native/bedrock/src/shell/ssd.rs
++++ b/monolith/native/bedrock/src/shell/ssd.rs
+@@ -32,6 +32,8 @@ pub struct WindowState {
+     /// (logical px; 0: no glass at all); its pieces over the window and behind it
+     pub veil: (f32, f32),
+     pub veil_over: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>),
++    /// what's behind it, and behind its title bar, as copied from the screen (behind.rs)
++    pub behind: (crate::behind::Shared, crate::behind::Shared),
+     pub veil_behind: (smithay::backend::renderer::element::Id, smithay::backend::renderer::utils::CommitCounter, Option<(usize, [u32; 4], u32)>),
+     /// the screen it belongs to (drawn there only: sliding or half off, it doesn't show on the next one)
+     pub home: Option<String>,
+@@ -378,6 +380,7 @@ impl WindowElement {
+                 radius: 0.0,
+                 veil: (0.0, 0.0),
+                 veil_over: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
++                behind: Default::default(),
+                 veil_behind: (smithay::backend::renderer::element::Id::new(), Default::default(), None),
+                 home: None,
+                 held: false,
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index bdc5604..b9d5bc3 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -508,6 +508,7 @@ impl Wm {
+         self.ws_ease = ease(&a.workspace_ease);
+         self.seen = config::seen(&c.look);
+         crate::render::PANEL_BLUR.with(|b| b.set(self.seen.panel_blur as f32));
++        crate::behind::WANTED.with(|w| w.set(c.look.blur_windows));
+         self.corner = c.look.corner_radius.fixed().or_else(config::monolith_corners).unwrap_or(10.0);
+         self.binds = config::binds(&c);
+         self.quit_key_taken = config::quit_key_taken(&c);

@@ -1,0 +1,272 @@
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index 6d2d741..cf3bca6 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -63,6 +63,9 @@ pub struct LookConf {
+     pub blur: f64,
+     /// apps that see to their own see-through background (their app ids): only blurred behind
+     pub own_opacity: Vec<String>,
++    /// Canvas: the size every new window opens at, [width, height] (none: the one it picks).
++    /// Dialogs and windows of a fixed size keep their own
++    pub window_size: Option<(i32, i32)>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Deserialize)]
+@@ -189,6 +192,7 @@ impl Default for LookConf {
+             inactive_opacity: 1.0,
+             blur: 32.0,
+             own_opacity: Vec::new(),
++            window_size: None,
+         }
+     }
+ }
+diff --git a/monolith/native/bedrock/src/layout.rs b/monolith/native/bedrock/src/layout.rs
+index 6c14e79..efc871e 100644
+--- a/monolith/native/bedrock/src/layout.rs
++++ b/monolith/native/bedrock/src/layout.rs
+@@ -106,6 +106,11 @@ pub struct Win {
+     /// back on the canvas and told its size there, till it has drawn it (or since when): a
+     /// picture still at its tile's size isn't taken as its new size
+     pub regaining: Option<(Size<i32, Logical>, std::time::Instant)>,
++    /// new on the canvas: the window that was focused when it opened, and the sides of it to try,
++    /// in a random order (None: placed as before)
++    pub beside: Option<(u64, [Dir; 4])>,
++    /// when it was opened at [look] window_size, not at a size it picked (None: it wasn't)
++    pub given_size: Option<std::time::Instant>,
+ }
+ 
+ impl Win {
+@@ -130,6 +135,8 @@ impl Win {
+             desk_snap_kept: None,
+             max_in: [None; 3],
+             regaining: None,
++            beside: None,
++            given_size: None,
+         }
+     }
+ 
+@@ -592,11 +599,16 @@ pub fn arrange(ws: &mut Ws, mode: Mode, area: Rectangle<i32, Logical>, full: Rec
+             let mut placed: Vec<Rectangle<i32, Logical>> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas).collect();
+             let mut show: Option<Rectangle<i32, Logical>> = None;
+             let anchor_rect = anchor.and_then(|a| ws.get(a)).and_then(|w| w.canvas);
++            // (where the shown ones are, for the new ones that go beside one)
++            let at: Vec<(u64, Rectangle<i32, Logical>)> = ws.wins.iter().filter(|w| !w.minimized).filter_map(|w| w.canvas.map(|c| (w.id, c))).collect();
+             for w in ws.wins.iter_mut().filter(|w| !w.minimized && w.canvas.is_none()) {
+                 let s = if w.natural.w > 0 && w.natural.h > 0 { w.natural } else { Size::from((area.size.w * 3 / 5, area.size.h * 3 / 5)) };
+-                let r = free_spot(&placed, s, view, anchor_rect);
++                let r = w
++                    .beside
++                    .and_then(|(a, ways)| at.iter().find(|x| x.0 == a).and_then(|x| spot_beside(&placed, s, x.1, ways)))
++                    .unwrap_or_else(|| free_spot(&placed, s, view, anchor_rect));
+                 w.canvas = Some(r);
+-                w.guessed = !(w.natural.w > 0 && w.natural.h > 0);
++                w.guessed |= !(w.natural.w > 0 && w.natural.h > 0);
+                 placed.push(r);
+                 show = Some(r);
+             }
+@@ -1137,6 +1149,31 @@ mod tests {
+     }
+ }
+ 
++/// a new window's place on the first free side of the focused one, in the order given: level with
++/// its middle, else lined up with its edge. None: something is on every side
++pub fn spot_beside(
++    placed: &[Rectangle<i32, Logical>],
++    size: Size<i32, Logical>,
++    o: Rectangle<i32, Logical>,
++    ways: [Dir; 4],
++) -> Option<Rectangle<i32, Logical>> {
++    const GAP: i32 = 24;
++    let (x, y, w, h) = (o.loc.x, o.loc.y, o.size.w, o.size.h);
++    let (cx, cy) = (x + (w - size.w) / 2, y + (h - size.h) / 2);
++    ways.into_iter()
++        .flat_map(|d| match d {
++            Dir::Left => [(x - GAP - size.w, cy), (x - GAP - size.w, y)],
++            Dir::Right => [(x + w + GAP, cy), (x + w + GAP, y)],
++            Dir::Up => [(cx, y - GAP - size.h), (x, y - GAP - size.h)],
++            Dir::Down => [(cx, y + h + GAP), (x, y + h + GAP)],
++        })
++        .map(|p| Rectangle::new(p.into(), size))
++        .find(|r| {
++            let grown = Rectangle::new(r.loc - Point::from((GAP - 1, GAP - 1)), r.size + Size::from((2 * GAP - 2, 2 * GAP - 2)));
++            !placed.iter().any(|p| p.overlaps(grown))
++        })
++}
++
+ /// where a new window of this size goes on the canvas: the middle of the view if it's free there,
+ /// else the free place beside a window (the one it came from first) nearest the view's middle.
+ /// Never over another (a gap of 24 kept round each)
+@@ -1207,6 +1244,41 @@ mod remember_tests {
+         assert_eq!(Mode::Tiling.next(), Mode::Hypr);
+     }
+ 
++    #[test]
++    fn a_new_window_goes_to_the_side_picked() {
++        let o = r(0, 0, 1000, 600);
++        let all = [Dir::Up, Dir::Left, Dir::Down, Dir::Right];
++        let s: Size<i32, Logical> = (1000, 600).into();
++        assert_eq!(spot_beside(&[o], s, o, all), Some(r(0, -624, 1000, 600)));
++        // (that side taken: the next one)
++        assert_eq!(spot_beside(&[o, r(0, -624, 1000, 600)], s, o, all), Some(r(-1024, 0, 1000, 600)));
++        let full = [o, r(0, -624, 1000, 600), r(-1024, 0, 1000, 600), r(0, 624, 1000, 600), r(1024, 0, 1000, 600)];
++        assert_eq!(spot_beside(&full, s, o, all), None);
++        // (a smaller one: in the middle of the side)
++        assert_eq!(spot_beside(&[o], (400, 200).into(), o, [Dir::Right, Dir::Up, Dir::Left, Dir::Down]), Some(r(1024, 200, 400, 200)));
++    }
++
++    #[test]
++    fn a_window_given_a_size_is_told_it_once() {
++        let a = r(0, 0, 2560, 1384);
++        let look = Look { gap_in: 6, gap_out: 10, border: 2 };
++        let mut ws = Ws::default();
++        let mut w = Win::new(1);
++        w.canvas = Some(r(0, 0, 2091, 1219));
++        ws.wins.push(w);
++        let mut n = Win::new(2);
++        n.natural = (2091, 1219).into();
++        n.want_size = true;
++        n.guessed = true;
++        n.beside = Some((1, [Dir::Down, Dir::Up, Dir::Left, Dir::Right]));
++        ws.wins.push(n);
++        let p = arrange(&mut ws, Mode::Drift, a, a, look);
++        assert_eq!(ws.get(2).unwrap().canvas, Some(r(0, 1243, 2091, 1219)));
++        assert!(ws.get(2).unwrap().guessed);
++        assert!(p.iter().find(|p| p.id == 2).unwrap().sized);
++        assert!(!arrange(&mut ws, Mode::Drift, a, a, look).iter().any(|p| p.sized));
++    }
++
+     #[test]
+     fn maximised_in_one_mode_only() {
+         let mut w = Win::new(1);
+diff --git a/monolith/native/bedrock/src/shell/mod.rs b/monolith/native/bedrock/src/shell/mod.rs
+index 8d7eba5..1f48984 100644
+--- a/monolith/native/bedrock/src/shell/mod.rs
++++ b/monolith/native/bedrock/src/shell/mod.rs
+@@ -192,6 +192,9 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
+                     self.desk_size_seen(&window);
+                 }
+                 self.wm_newcomer_shown(&window);
++                // (Canvas: its size as soon as its picture is in. The post-commit hook runs before
++                // that, so a dialog that drew once and then stood still never got its place by it)
++                self.wm_size_seen(&root);
+ 
+                 if &root == surface {
+                     let buffer_offset = with_states(surface, |states| {
+@@ -254,6 +257,7 @@ impl<BackendData: Backend> CompositorHandler for AnvilState<BackendData> {
+             });
+         }
+ 
++        self.wm_first_size(surface);
+         ensure_initial_configure(surface, &self.space, &mut self.popups);
+         self.layer_keys_on_show(surface);
+     }
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index b760ac1..a7ca570 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -835,6 +835,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         }
+         if self.wm.desk.on {
+             crate::desk::desk_new(&mut win);
++        } else if self.wm.mode == Mode::Drift {
++            // (Canvas: beside the focused window, on a side picked at random, and at the one size
++            // every window opens at. A Wayland window says only later that it's a dialog:
++            // wm_first_size)
++            use rand::seq::SliceRandom;
++            let mut ways = [Dir::Left, Dir::Right, Dir::Up, Dir::Down];
++            ways.shuffle(&mut rand::thread_rng());
++            win.beside = prev_focus.map(|f| (f, ways));
++            if let Some((sw, sh)) = self.wm.config.look.window_size.filter(|(a, b)| *a >= 100 && *b >= 100 && !win.floating) {
++                win.natural = (sw, sh).into();
++                win.given_size = Some(Instant::now());
++                win.want_size = true;
++                win.guessed = w.0.toplevel().is_some();
++            }
+         }
+         // (an X11 window that asked for fullscreen before it showed (games do): fullscreen here too)
+         #[cfg(feature = "xwayland")]
+@@ -978,6 +992,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         win.float_rect = None;
+         if size.w > 1 && size.h > 1 {
+             win.natural = size;
++            // (Canvas: it was given every window's size: its own back)
++            if win.given_size.take().is_some() {
++                win.canvas = None;
++                win.want_size = true;
++            }
+         }
+         tracing::info!("x11: {} floats (a dialog by its hints), {}x{}", x.class(), size.w, size.h);
+         self.relayout();
+@@ -3260,6 +3279,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             if let Some((s, k, _)) = self.wm.find(id) {
+                 let ws = &mut self.wm.screens[s].wss[k];
+                 let others: Vec<Rectangle<i32, Logical>> = ws.wins.iter().filter(|x| x.id != id && !x.minimized).filter_map(|x| x.canvas).collect();
++                let near = ws.get(id).and_then(|x| x.beside).and_then(|(a, ways)| ws.get(a).filter(|x| !x.minimized).and_then(|x| x.canvas).map(|c| (c, ways)));
++                let mut refused = false;
+                 let z = ws.target_zoom();
+                 let cam = ws.cam;
+                 let name = self.wm.screens[s].name.clone();
+@@ -3273,7 +3294,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                             let mid = c.loc + Point::from((c.size.w / 2, c.size.h / 2));
+                             let want = Rectangle::new(mid - Point::from((size.w / 2, size.h / 2)), size);
+                             let view = Rectangle::<f64, Logical>::new(want.to_f64().loc + Point::from((want.size.w as f64 / 2.0, want.size.h as f64 / 2.0)) - Point::from((area.size.w as f64 / (2.0 * z), area.size.h as f64 / (2.0 * z))), (area.size.w as f64 / z, area.size.h as f64 / z).into());
+-                            let r = layout::free_spot(&others, size, view, None);
++                            // (the size it was given: it's there already. Another: beside the
++                            // focused one again, by its real size)
++                            let again = if c.size == size { None } else { near.and_then(|(o, ways)| layout::spot_beside(&others, size, o, ways)) };
++                            let r = again.unwrap_or_else(|| layout::free_spot(&others, size, view, None));
++                            // (one that didn't take the size it was given isn't told it again)
++                            refused = x.given_size.is_some() && c.size != size;
++                            if refused {
++                                x.given_size = None;
++                            }
+                             x.canvas = Some(r);
+                             // (the view after it, when that took it out of sight)
+                             let v = Rectangle::<f64, Logical>::new(cam, (area.size.w as f64 / z, area.size.h as f64 / z).into());
+@@ -3283,6 +3312,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                                 ws.view = Some(ws.shown_cam());
+                                 ws.cam = Point::from((rf.loc.x + rf.size.w / 2.0 - v.size.w / 2.0, rf.loc.y + rf.size.h / 2.0 - v.size.h / 2.0));
+                             }
++                            if let Some(t) = w.0.toplevel().filter(|_| refused) {
++                                t.with_pending_state(|st| st.size = None);
++                            }
+                             self.relayout();
+                         }
+                     }
+@@ -3551,6 +3583,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         None
+     }
+ 
++    /// a new window's first commit, before it's told a size: a dialog or one of a fixed size (it
++    /// can say so only now) isn't given every window's size but picks its own
++    pub fn wm_first_size(&mut self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
++        let Some(w) = self.wm.windows.values().find(|w| w.wl_surface().as_deref() == Some(surface)).cloned() else { return };
++        let Some(t) = w.0.toplevel().filter(|t| !t.is_initial_configure_sent()) else { return };
++        if !is_dialog(&w) {
++            return;
++        }
++        let Some(x) = self.wm.win_mut(win_id(&w)).filter(|x| x.given_size.is_some() && !x.fullscreen && x.maxed.is_none()) else { return };
++        x.given_size = None;
++        x.natural = Size::default();
++        t.with_pending_state(|st| st.size = None);
++    }
++
+     /// a window's commit on the Canvas: the size it has now kept as its canvas size (placed again
+     /// if it was placed at a guessed one)
+     pub fn wm_size_seen(&mut self, surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) {
+@@ -3572,6 +3618,15 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         if self.wm.win_mut(id).is_some_and(|x| x.still_regaining(size)) {
+             return;
+         }
++        // (GTK draws a dialog once at the size it was given, and only then says its size is fixed
++        // and shrinks to it: placed again by that one)
++        if is_dialog(&w) {
++            if let Some(x) = self.wm.win_mut(id) {
++                if x.given_size.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && x.canvas.is_some_and(|c| c.size != size) {
++                    x.guessed = true;
++                }
++            }
++        }
+         let stale = self.wm.win(id).is_some_and(|x| !x.fullscreen && !x.minimized && (x.guessed || x.canvas.is_some_and(|c| c.size != size)));
+         if stale {
+             self.wm_resized(&w, size);

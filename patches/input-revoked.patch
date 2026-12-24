@@ -1,0 +1,55 @@
+diff --git a/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs b/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
+index 7d200db..2536c36 100644
+--- a/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
++++ b/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
+@@ -682,6 +682,23 @@ impl From<crate::input::keyboard::LedState> for libinput::Led {
+ #[cfg(feature = "backend_session")]
+ pub static OPENS_FAILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+ 
++/// Bedrock: an input device's fd that logind (or anyone) has revoked: it's open, but every call on it
++/// says the device is gone.
++#[cfg(all(feature = "backend_session", target_os = "linux"))]
++fn revoked(fd: &OwnedFd) -> bool {
++    use std::os::unix::io::AsRawFd;
++    const EVIOCGVERSION: u32 = 0x8004_4501; // _IOR('E', 0x01, int)
++    let mut version: libc::c_int = 0;
++    // SAFETY: the fd is open, and this only writes an int to `version`
++    let asked = unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGVERSION as _, &mut version) };
++    asked < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENODEV)
++}
++
++#[cfg(all(feature = "backend_session", not(target_os = "linux")))]
++fn revoked(_fd: &OwnedFd) -> bool {
++    false
++}
++
+ /// Wrapper for types implementing the [`Session`] trait to provide
+ /// a [`libinput::LibinputInterface`] implementation.
+ #[cfg(feature = "backend_session")]
+@@ -700,14 +717,24 @@ impl<S: Session> From<S> for LibinputSessionInterface<S> {
+ impl<S: Session> libinput::LibinputInterface for LibinputSessionInterface<S> {
+     fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<OwnedFd, i32> {
+         use rustix::fs::OFlags;
+-        self.0
++        let fd = self
++            .0
+             .open(path, OFlags::from_bits_truncate(flags as u32))
+             .map_err(|err| {
+                 OPENS_FAILED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                 let errno = err.as_errno().unwrap_or(1 /*Use EPERM by default*/);
+                 tracing::warn!("couldn't open input device {}: {}", path.display(), io::Error::from_raw_os_error(errno));
+                 errno
+-            })
++            })?;
++        // Bedrock: (while the session isn't active yet, as at login, logind says yes but gives an fd
++        // it has already revoked. libinput drops that device without a word, so it's counted here)
++        if revoked(&fd) {
++            OPENS_FAILED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++            tracing::warn!("input device {} came already revoked: the session isn't active yet", path.display());
++            let _ = self.0.close(fd);
++            return Err(libc::ENODEV);
++        }
++        Ok(fd)
+     }
+ 
+     fn close_restricted(&mut self, fd: OwnedFd) {

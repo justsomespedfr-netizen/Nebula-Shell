@@ -1,0 +1,132 @@
+diff --git a/monolith/native/bedrock/src/layout.rs b/monolith/native/bedrock/src/layout.rs
+index efc871e..fb4ecf8 100644
+--- a/monolith/native/bedrock/src/layout.rs
++++ b/monolith/native/bedrock/src/layout.rs
+@@ -335,6 +335,13 @@ pub struct Ws {
+ }
+ 
+ impl Ws {
++    /// Canvas: the window to go on with when `closed` goes: the one opened next after it, else the
++    /// one opened before it (minimised ones left out)
++    pub fn next_after(&self, closed: u64) -> Option<u64> {
++        let ids = || self.wins.iter().filter(|w| !w.minimized && w.id != closed).map(|w| w.id);
++        ids().filter(|x| *x > closed).min().or_else(|| ids().max())
++    }
++
+     /// where the Canvas view is drawn now (on its way to `cam`)
+     pub fn shown_cam(&self) -> Point<f64, Logical> {
+         self.view.unwrap_or(self.cam)
+@@ -1244,6 +1251,22 @@ mod remember_tests {
+         assert_eq!(Mode::Tiling.next(), Mode::Hypr);
+     }
+ 
++    #[test]
++    fn closing_goes_on_to_the_next_opened() {
++        let mut ws = Ws::default();
++        // (in the layout's order, not the order they were opened in)
++        for id in [1, 4, 2, 3] {
++            ws.wins.push(Win::new(id));
++        }
++        assert_eq!(ws.next_after(2), Some(3));
++        assert_eq!(ws.next_after(4), Some(3));
++        ws.wins.iter_mut().find(|w| w.id == 3).unwrap().minimized = true;
++        assert_eq!(ws.next_after(2), Some(4));
++        assert_eq!(ws.next_after(4), Some(2));
++        ws.wins.clear();
++        assert_eq!(ws.next_after(4), None);
++    }
++
+     #[test]
+     fn a_new_window_goes_to_the_side_picked() {
+         let o = r(0, 0, 1000, 600);
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index a7ca570..abfcb81 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -1117,6 +1117,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             }
+         }
+         w.decoration_state().last = None;
++        // (Canvas: a dialog closed gives way to the window it belongs to)
++        let owner = self.wm.windows.values().find(|r| win_id(r) != id && child_of(w, r)).map(win_id);
++        // (GTK says a dialog's size is fixed only after it opened: asked again here)
++        let small = is_dialog(w);
+         self.wm.windows.remove(&id);
+         self.wm.anims.remove(&id);
+         self.wm.opening.remove(&id);
+@@ -1142,12 +1146,20 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         let mut next = None;
+         if let Some((s, k, i)) = self.wm.find(id) {
+             let here = s == self.wm.screen && k == self.wm.screens[s].active;
++            let canvas = self.wm.mode == Mode::Drift && !self.wm.desk.on;
+             let ws = &mut self.wm.screens[s].wss[k];
+-            ws.wins.remove(i);
++            let dialog = ws.wins.remove(i).floating || small;
+             if ws.focus == Some(id) {
+                 // (the one beside it, as Umbriel and Hyprland do: the nearest shown one on the left,
+                 // else the first shown; a minimised one beside it was brought back (#9))
+                 ws.focus = ws.wins[..i].iter().rev().find(|w| !w.minimized).or_else(|| ws.wins.iter().find(|w| !w.minimized)).map(|w| w.id);
++                // (Canvas: a dialog's own window, or the last one used; else the next one opened, in
++                // Alt+Tab's order)
++                if canvas {
++                    let ok = |x: &u64| ws.get(*x).is_some_and(|w| !w.minimized);
++                    let back = owner.filter(ok).or_else(|| if dialog { self.wm.stack.iter().rev().copied().find(ok) } else { None });
++                    ws.focus = back.or_else(|| ws.next_after(id));
++                }
+                 // (a fullscreen window's dialog closed: the keys back to it, not to a window
+                 // behind it that happens to be beside the dialog (#964))
+                 let f = self.full_first(s, k, self.wm.screens[s].wss[k].focus);
+@@ -1160,8 +1172,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         self.space.unmap_elem(w);
+         self.relayout();
+         if self.wm.focused == Some(id) || self.wm.focused.is_none() {
+-            self.wm.focused = None;
+-            self.wm_focus(next);
++            let had = self.wm.focused.take().is_some();
++            match next {
++                // (Canvas: the view glides over to it when it's out of sight)
++                Some(n) if had && self.wm.mode == Mode::Drift && !self.wm.desk.on => self.focus_reveal(n),
++                _ => self.wm_focus(next),
++            }
+         }
+     }
+ 
+@@ -1606,6 +1622,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         // one it's on doesn't take the focus back from one picked by the keys (Alt+Tab))
+         let entered = self.wm.hovered != Some(id);
+         self.wm.hovered = Some(id);
++        // (Canvas gliding over to a window: the ones passing under the pointer don't take the keys)
++        if self.wm.mode == Mode::Drift && self.wm.screens.iter().any(|sc| sc.name == o.name() && sc.ws().view.is_some()) {
++            return;
++        }
+         if !entered || self.wm.focused == Some(id) || !self.wm.windows.contains_key(&id) || self.wm.leaving.contains(&id) {
+             return;
+         }
+@@ -3886,7 +3906,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+     fn cam_tick(&mut self) {
+         let dt = self.wm.cam_at.elapsed().as_secs_f64().min(0.05);
+         self.wm.cam_at = Instant::now();
+-        let mut moved = false;
++        let (mut moved, mut settled) = (false, false);
+         let w = 10.0 / (self.wm.anim_ms.max(1) as f64 / 1000.0);
+         // (the springs taken in steps short against their own pace: one step of a whole frame
+         // overshot and swung wider each frame with short times, 100 ms (#149))
+@@ -3959,6 +3979,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                 if left.x.abs() < 0.3 && left.y.abs() < 0.3 && ws.view_v.x.abs() < 5.0 && ws.view_v.y.abs() < 5.0 {
+                     ws.view = None;
+                     ws.view_v = Point::from((0.0, 0.0));
++                    settled = true;
+                 } else {
+                     ws.view = Some(x);
+                 }
+@@ -3968,6 +3989,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         if moved {
+             self.cam_relayout();
+         }
++        // (the glide over: the window it left under the pointer isn't one the pointer went into)
++        if settled {
++            self.wm.hovered = self.window_under(self.pointer.current_location()).map(|(w, _)| win_id(&w));
++        }
+     }
+ 
+     /// the windows put where the view has them now, straight there (the view itself glides)

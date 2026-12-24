@@ -1,0 +1,16 @@
+diff --git a/monolith/native/bar/src/community.json b/monolith/native/bar/src/community.json
+index ef2d165..c1a4f87 100644
+--- a/monolith/native/bar/src/community.json
++++ b/monolith/native/bar/src/community.json
+@@ -4375,6 +4375,11 @@
+     "soft",
+     "strong"
+   ],
++  "windows.blur": true,
++  "windows.blurStrength": [
++    1,
++    8
++  ],
+   "windows.frameBar": true,
+   "windows.frameDock": true,
+   "windows.frameRoom": true,

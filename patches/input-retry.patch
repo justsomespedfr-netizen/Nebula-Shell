@@ -1,0 +1,101 @@
+diff --git a/monolith/native/bedrock/src/udev.rs b/monolith/native/bedrock/src/udev.rs
+index e963070..b5371a4 100644
+--- a/monolith/native/bedrock/src/udev.rs
++++ b/monolith/native/bedrock/src/udev.rs
+@@ -40,7 +40,7 @@ use smithay::{
+         },
+         egl::{self, context::ContextPriority, EGLDevice, EGLDisplay},
+         input::InputEvent,
+-        libinput::{LibinputInputBackend, LibinputSessionInterface},
++        libinput::{LibinputInputBackend, LibinputSessionInterface, OPENS_FAILED},
+         renderer::{
+             damage::Error as OutputDamageTrackerError,
+             element::{memory::MemoryRenderBuffer, AsRenderElements, RenderElementStates},
+@@ -546,6 +546,7 @@ pub fn run_udev() {
+     );
+     libinput_context.udev_assign_seat(&state.seat_name).unwrap();
+     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
++    retry_inputs(&event_loop.handle(), libinput_context.clone(), 0);
+ 
+     /*
+      * Bind all our objects that get driven by the event loop
+@@ -596,9 +597,15 @@ pub fn run_udev() {
+             SessionEvent::ActivateSession => {
+                 info!("resuming session");
+ 
++                // (resume does nothing unless suspended, as at login: devices refused while the
++                // login screen was still going away stayed closed, a mouse that didn't move)
++                if OPENS_FAILED.swap(0, std::sync::atomic::Ordering::SeqCst) > 0 {
++                    libinput_context.suspend();
++                }
+                 if let Err(err) = libinput_context.resume() {
+                     error!("Failed to resume libinput context: {:?}", err);
+                 }
++                retry_inputs(&data.handle, libinput_context.clone(), 0);
+                 for (node, backend) in data
+                     .backend_data
+                     .backends
+@@ -2273,6 +2280,33 @@ fn render_mirror<'a>(
+     Ok((rendered, states))
+ }
+ 
++/// input devices that couldn't be opened, tried again: after 1/4 s, then twice as long each time,
++/// 6 times at most (one that never opens isn't tried for ever)
++fn retry_inputs(handle: &smithay::reexports::calloop::LoopHandle<'static, AnvilState<UdevData>>, mut libinput: Libinput, tries: u32) {
++    if tries >= 6 {
++        return;
++    }
++    let wait = Duration::from_millis(250 << tries);
++    let timer = handle.insert_source(Timer::from_duration(wait), move |_, _, data| {
++        // (switched away: they're opened again on the way back)
++        if data.backend_data.session.is_active() {
++            let failed = OPENS_FAILED.swap(0, std::sync::atomic::Ordering::SeqCst);
++            if failed > 0 {
++                info!("{failed} input devices weren't opened: trying again");
++                libinput.suspend();
++                if let Err(err) = libinput.resume() {
++                    error!("Failed to resume libinput context: {:?}", err);
++                }
++                retry_inputs(&data.handle, libinput.clone(), tries + 1);
++            }
++        }
++        TimeoutAction::Drop
++    });
++    if let Err(err) = timer {
++        error!("Failed to set the input retry timer: {:?}", err);
++    }
++}
++
+ /// a mouse's or touchpad's settings applied (what isn't set stays libinput's)
+ fn pointer_settings(device: &mut smithay::reexports::input::Device, input: &crate::config::InputConf) {
+     use smithay::reexports::input::AccelProfile;
+diff --git a/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs b/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
+index 1e38439..7d200db 100644
+--- a/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
++++ b/monolith/native/bedrock/vendor/smithay/src/backend/libinput/mod.rs
+@@ -677,6 +677,11 @@ impl From<crate::input::keyboard::LedState> for libinput::Led {
+     }
+ }
+ 
++/// Bedrock: how many input devices the session refused to open since this was last set to 0.
++/// libinput drops such a device and never tries it again by itself.
++#[cfg(feature = "backend_session")]
++pub static OPENS_FAILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
+ /// Wrapper for types implementing the [`Session`] trait to provide
+ /// a [`libinput::LibinputInterface`] implementation.
+ #[cfg(feature = "backend_session")]
+@@ -697,7 +702,12 @@ impl<S: Session> libinput::LibinputInterface for LibinputSessionInterface<S> {
+         use rustix::fs::OFlags;
+         self.0
+             .open(path, OFlags::from_bits_truncate(flags as u32))
+-            .map_err(|err| err.as_errno().unwrap_or(1 /*Use EPERM by default*/))
++            .map_err(|err| {
++                OPENS_FAILED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++                let errno = err.as_errno().unwrap_or(1 /*Use EPERM by default*/);
++                tracing::warn!("couldn't open input device {}: {}", path.display(), io::Error::from_raw_os_error(errno));
++                errno
++            })
+     }
+ 
+     fn close_restricted(&mut self, fd: OwnedFd) {

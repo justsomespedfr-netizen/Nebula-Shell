@@ -1,0 +1,73 @@
+diff -ru a/monolith/native/bar/src/launcher.rs b/monolith/native/bar/src/launcher.rs
+--- a/monolith/native/bar/src/launcher.rs	2026-12-23 06:27:30.001867740 +1100
++++ b/monolith/native/bar/src/launcher.rs	2026-12-25 23:53:31.386256020 +1100
+@@ -499,7 +499,6 @@
+         else if crate::umbriel::here() { vec!["umbriel".into(), "msg".into(), "session-quit".into(), "skip-confirmation".into()] }
+         else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
+     vec![
+-        e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
+         e("Log out", "Back to the login screen", "\u{e9ba}", Do::Cmd(quit)),
+         e("Suspend", "Sleep: back where you were", "\u{ef44}", Do::Power("suspend")),
+         e("Restart", "", "\u{f053}", Do::Power("reboot")),
+diff -ru a/monolith/native/bar/src/locking.rs b/monolith/native/bar/src/locking.rs
+--- a/monolith/native/bar/src/locking.rs	2026-12-23 06:27:30.001867740 +1100
++++ b/monolith/native/bar/src/locking.rs	2026-12-25 23:53:31.385325942 +1100
+@@ -152,7 +152,7 @@
+     pub(crate) fn lock_quick(&mut self) { self.lock_start(true); }
+ 
+     fn lock_start(&mut self, quick: bool) {
+-        if self.lock.is_some() { return; }
++        if crate::NO_LOCK || self.lock.is_some() { return; }
+         // (no way in to play: locked at once, no picture of the desktop taken at all)
+         if quick || crate::locktrans::pick(false).is_none() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
+         if self.lock_pending.is_some() { return; }
+diff -ru a/monolith/native/bar/src/main.rs b/monolith/native/bar/src/main.rs
+--- a/monolith/native/bar/src/main.rs	2026-12-23 06:27:30.004867760 +1100
++++ b/monolith/native/bar/src/main.rs	2026-12-25 23:53:31.383194068 +1100
+@@ -1923,6 +1923,10 @@
+ }
+ 
+ /// the lock was up when the shell last ran (a crash while locked): locked again at the start
++/// this PC's own build: no notification server, and no lock screen (nothing locks, asked to or by itself)
++const NO_NOTIFICATIONS: bool = true;
++pub(crate) const NO_LOCK: bool = true;
++
+ fn lock_marker() -> std::path::PathBuf { crate::secure::runtime_dir().join("monolith-native.locked") }
+ 
+ /// whether the program at the other end of the socket runs as you (only you can tell the shell
+@@ -2139,7 +2143,8 @@
+         quick_gen: 0,
+         thrown: None,
+         pop_press: None,
+-        bus: notify::serve(note_tx),
++        // (this PC's own build: Monolith takes no notifications; whatever else serves them has them)
++        bus: if NO_NOTIFICATIONS { std::mem::forget(note_tx); None } else { notify::serve(note_tx) },
+         dnd: settings::read().dnd,
+         mains: { sounds::start(); sounds::on_mains() },
+         mains_at: Instant::now(),
+@@ -2713,7 +2718,7 @@
+     let (sleep_tx, sleep_rx) = channel::channel::<()>();
+     let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+     app.locked_tx = Some(locked_tx);
+-    std::thread::spawn(move || sleep_watch(sleep_tx, locked_rx));
++    if NO_LOCK { std::mem::forget((sleep_tx, locked_rx)); } else { std::thread::spawn(move || sleep_watch(sleep_tx, locked_rx)); }
+     ev.handle().insert_source(sleep_rx, |e, _, app: &mut App| {
+         if let channel::Event::Msg(()) = e { app.lock_quick(); }
+     }).expect("sleep source");
+@@ -3597,6 +3602,7 @@
+         let (lock_after, dim_before) = (secs("lockAfter", 300), secs("dimBefore", 20));
+         let dim_at = (lock_after > 0 && dim_before > 0 && lock_after > dim_before).then(|| lock_after - dim_before);
+         for (what, t) in [(IdleWhat::Lock, lock_after), (IdleWhat::ScreenOff, secs("screenOffAfter", 450)), (IdleWhat::Suspend, secs("suspendAfter", 0)), (IdleWhat::Dim, dim_at.unwrap_or(0))] {
++            if NO_LOCK && matches!(what, IdleWhat::Lock | IdleWhat::Dim) { continue; }
+             if t > 0 { self.idle.push(mgr.get_idle_notification((t * 1000).min(u32::MAX as u64) as u32, seat, &self.qh, what)); }
+         }
+         // (your own: after so many seconds, a command; another when you're back)
+@@ -14821,7 +14827,7 @@
+         let Some((sw, sh)) = self.bars.iter().find(|b| b.output == output).map(|b| (b.wall.size.0 as i32, b.wall.size.1 as i32)) else { return false };
+         let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+         let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+-        let entries = vec![e(menu::LOCK, "Lock"), e(menu::P_SLEEP, "Sleep"), e(menu::P_LOGOUT, "Log out"), sep(), e(menu::P_REBOOT, "Restart"), e(menu::P_OFF, "Shut down")];
++        let entries = vec![e(menu::P_SLEEP, "Sleep"), e(menu::P_LOGOUT, "Log out"), sep(), e(menu::P_REBOOT, "Restart"), e(menu::P_OFF, "Shut down")];
+         if let Some(m) = &mut self.menu { if m.p.closing.is_none() { m.p.closing = Some(Instant::now()); } }
+         self.draw_menu();
+         let size = (menu::W, menu::desk_height(&entries));

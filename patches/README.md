@@ -4,7 +4,7 @@ The source of the modified programs in the release. To build them:
 
 ```bash
 git clone --branch v8.1.0 https://github.com/apolloKapa/monolith && cd monolith
-for p in translucent theme-borders modes-and-live-blur settings-catalogue window-size-and-side focus-next-on-close hover-centers input-retry ask-size-again real-blur input-revoked frame-timing unplug files-window-size; do git apply ../patches/$p.patch; done
+for p in translucent theme-borders modes-and-live-blur settings-catalogue window-size-and-side focus-next-on-close hover-centers input-retry ask-size-again real-blur input-revoked frame-timing unplug zoom-blur canvas-pan no-notifications-no-lock no-launcher-no-alttab files-window-size files-7z-progress; do git apply ../patches/$p.patch; done
 for d in bedrock bar strata; do (cd monolith/native/$d && cargo build --release); done
 ```
 
@@ -19,4 +19,9 @@ for d in bedrock bar strata; do (cd monolith/native/$d && cargo build --release)
 | real-blur | Blur shows what's really behind a window, not the wallpaper alone (`blur_windows`) |
 | frame-timing | Leaves at least 6 ms to draw each frame, for integrated graphics at high refresh rates |
 | unplug | Unplugging the only screen no longer ends the session |
-| files-window-size | Strata's window size |
+| zoom-blur | On a zoomed canvas, the blur shows the right part of the wallpaper |
+| canvas-pan | Super + holding the wheel moves the canvas, over windows too (`canvas_drag`) |
+| no-notifications-no-lock | Monolith's shell without its notifications and lock screen |
+| no-launcher-no-alttab | Monolith's shell without its launcher and Alt+Tab switcher |
+| files-window-size | Strata opens at Bedrock's `window_size` |
+| files-7z-progress | Strata's progress when unpacking comes from what 7z has written, so it moves smoothly |

@@ -1,0 +1,96 @@
+diff --git a/monolith/native/bar/src/main.rs b/monolith/native/bar/src/main.rs
+index af786c1..cfbc68f 100644
+--- a/monolith/native/bar/src/main.rs
++++ b/monolith/native/bar/src/main.rs
+@@ -1926,6 +1926,10 @@ fn socket_path() -> String {
+ /// this PC's own build: no notification server, and no lock screen (nothing locks, asked to or by itself)
+ const NO_NOTIFICATIONS: bool = true;
+ pub(crate) const NO_LOCK: bool = true;
++/// nor a launcher (Rofi is the launcher here; the lists that share its window stay: clipboard,
++/// emoji, power, shortcuts, windows), nor an Alt+Tab switcher (the desktop's own keys do that)
++pub(crate) const NO_LAUNCHER: bool = true;
++pub(crate) const NO_ALTTAB: bool = true;
+ 
+ fn lock_marker() -> std::path::PathBuf { crate::secure::runtime_dir().join("monolith-native.locked") }
+ 
+@@ -2199,7 +2203,7 @@ fn main() {
+         capture: None,
+         timer: Default::default(),
+         welcome: None,
+-        gs: gs_mgr.as_ref().map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
++        gs: gs_mgr.as_ref().filter(|_| !NO_ALTTAB).map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
+         alt: Default::default(),
+         alt_win: None,
+         pace: Default::default(),
+@@ -2979,7 +2983,7 @@ fn main() {
+         // otherwise spent 200 ms on them and its animation was over before it showed)
+         if !app.icons_warm && app.started.elapsed() > Duration::from_secs(4) {
+             app.icons_warm = true;
+-            if app.launcher.is_none() {
++            if !NO_LAUNCHER && app.launcher.is_none() {
+                 let mut ic = icons::Icons::new(&app.painter.colors.text_hex);
+                 // (the launcher's rows and the start menu's list at 34, the start menu's grid at 40)
+                 let sc = app.bars.iter().map(|b| b.scale.max(1) as u32).max().unwrap_or(1);
+@@ -9839,6 +9843,7 @@ impl App {
+     }
+ 
+     fn alt_step(&mut self, d: i32) {
++        if NO_ALTTAB { return; }
+         let wl = self.niri.window_list();
+         self.alt.prune(&wl.iter().map(|w| (w.0, w.3)).collect::<Vec<_>>());
+         let wins: Vec<alttab::Win> = wl.into_iter().map(|w| alttab::Win { id: w.0, app: w.1, title: w.2 }).collect();
+@@ -15227,6 +15232,7 @@ impl App {
+     // ── the launcher ──
+ 
+     fn toggle_launcher(&mut self, output: &wl_output::WlOutput, kind: launcher::Kind) {
++        if NO_LAUNCHER && kind == launcher::Kind::Apps { return; }
+         // (the same list again closes it; another one takes its place)
+         if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == kind) { self.close_launcher(); return; }
+         // (another list of it open: that one turns into this one; kept on screen as it is until
+@@ -15469,6 +15475,7 @@ impl App {
+ 
+     /// the launcher open (not toggled shut) with `q` typed in it, as if typed
+     fn launcher_search(&mut self, output: &wl_output::WlOutput, q: &str) {
++        if NO_LAUNCHER { return; }
+         let open = self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == launcher::Kind::Apps);
+         if !open { self.toggle_launcher(output, launcher::Kind::Apps); }
+         let Some(l) = &mut self.launcher else { return };
+diff --git a/monolith/native/bar/src/menutabs.rs b/monolith/native/bar/src/menutabs.rs
+index 8d0e5be..a4891ae 100644
+--- a/monolith/native/bar/src/menutabs.rs
++++ b/monolith/native/bar/src/menutabs.rs
+@@ -9,7 +9,7 @@ use crate::draw::Painter;
+ 
+ /// the menus with a tab: (page, name, icon), in the shell's order
+ pub const PAGES: &[(&str, &str, &str)] = &[
+-    ("search", "Search", "search"), ("quick", "Control", "page_info"), ("calendar", "Calendar", "calendar_month"),
++    ("quick", "Control", "page_info"), ("calendar", "Calendar", "calendar_month"),
+     ("network", "Network", "wifi"), ("media", "Media", "music_note"), ("gaming", "Gaming", "sports_esports"),
+     ("tools", "Tools", "handyman"), ("wellbeing", "Wellbeing", "self_improvement"), ("clipboard", "Clipboard", "content_paste"),
+     ("windows", "Windows", "select_window"), ("keys", "Keys", "keyboard_command_key"),
+diff --git a/monolith/native/bar/src/pages.rs b/monolith/native/bar/src/pages.rs
+index 8e7ebdd..0cf92dd 100644
+--- a/monolith/native/bar/src/pages.rs
++++ b/monolith/native/bar/src/pages.rs
+@@ -1646,7 +1646,7 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
+ 
+ // ── Where menus open (Menus.qml) ──
+ 
+-pub const MENUS: &[(&str, &str, &str)] = &[("search", "Launcher (Search)", "search"), ("quick", "Control center", "page_info"), ("notifications", "Notifications", "notifications"),
++pub const MENUS: &[(&str, &str, &str)] = &[("quick", "Control center", "page_info"), ("notifications", "Notifications", "notifications"),
+     ("media", "Media", "music_note"), ("calendar", "Calendar & weather", "calendar_month"), ("sound", "Sound", "volume_up"), ("network", "Network", "wifi"), ("clipboard", "Clipboard", "content_paste"),
+     ("windows", "Windows", "select_window"), ("capture", "Capture", "screenshot_region"), ("gaming", "Gaming", "sports_esports"), ("tools", "Tools", "construction"),
+     ("wellbeing", "Wellbeing", "self_improvement"), ("keys", "Keybinds", "keyboard_command_key"), ("settings", "Settings", "settings")];
+diff --git a/monolith/native/bar/src/prefs_data.rs b/monolith/native/bar/src/prefs_data.rs
+index eea7a4a..464742b 100644
+--- a/monolith/native/bar/src/prefs_data.rs
++++ b/monolith/native/bar/src/prefs_data.rs
+@@ -10,7 +10,7 @@ pub static CATS: &[Cat] = &[
+     Cat { id: "wallpaper", title: "Wallpaper", icon: "wallpaper", desc: "Your wallpaper, and changing it by itself", gap: false, tabs: &[("wallpaper", "Wallpaper", "Wallpaper"), ("playlist", "Playlist", "WallPlaylist")] },
+     Cat { id: "animations", title: "Animations", icon: "animation", desc: "How fast things move, and how workspaces switch", gap: false, tabs: &[("animations", "Speeds & windows", "Animations"), ("menuopen", "Menu opening", "MenuOpening"), ("wsswitch", "Workspace switching", "WorkspaceSwitch")] },
+     Cat { id: "bar", title: "Bar", icon: "toolbar", desc: "What the bar shows and where it sits", gap: true, tabs: &[("bar", "Layout & modules", "BarLayout"), ("minibars", "Mini bars", "MiniBars"), ("powerbutton", "Power button", "PowerButton"), ("barscreens", "Bar & dock per screen", "BarScreens")] },
+-    Cat { id: "menus", title: "Menus & launcher", icon: "apps", desc: "The launcher, its apps, and where menus open", gap: false, tabs: &[("search", "Launcher", "Search"), ("apps", "Apps in the launcher", "Apps"), ("menus", "Where menus open", "Menus")] },
++    Cat { id: "menus", title: "Menus", icon: "apps", desc: "Where menus open", gap: false, tabs: &[("menus", "Where menus open", "Menus")] },
+     Cat { id: "dock", title: "Dock", icon: "dock_to_bottom", desc: "Your pinned and running apps", gap: false, tabs: &[("dock", "Dock", "Dock")] },
+     Cat { id: "desktop", title: "Desktop", icon: "widgets", desc: "Widgets and the screen edges", gap: false, tabs: &[("desktopmode", "Desktop mode", "DesktopMode"), ("desktop", "Widgets", "Desktop"), ("deskmenu", "Right-click menu", "DeskMenu"), ("startlogo", "Start button logo", "StartLogo"), ("quickaccess", "Quick access (screen edges)", "QuickAccess"), ("whiteboard", "Whiteboard", "Board")] },
+     Cat { id: "windows", title: "Windows", icon: "select_window", desc: "Gaps, borders, window corners and workspaces", gap: false, tabs: &[("windows", "Windows", "Windows"), ("workspaces", "Workspaces per screen", "Workspaces")] },

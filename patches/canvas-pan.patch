@@ -1,0 +1,125 @@
+diff --git a/monolith/native/bedrock/src/config.rs b/monolith/native/bedrock/src/config.rs
+index 90fb004..cb55c56 100644
+--- a/monolith/native/bedrock/src/config.rs
++++ b/monolith/native/bedrock/src/config.rs
+@@ -134,6 +134,13 @@ fn seen_in(look: &LookConf, j: &serde_json::Value) -> Seen {
+ mod seen_tests {
+     use super::*;
+     #[test]
++    fn the_button_that_moves_the_canvas() {
++        let pans = |t: &str| toml::from_str::<super::InputConf>(t).unwrap().wheel_pans();
++        assert!(!pans(""));
++        assert!(!pans("canvas_drag = \"left\""));
++        assert!(pans("canvas_drag = \"middle\""));
++    }
++    #[test]
+     fn settings_win_over_the_file() {
+         let look = LookConf { opacity: 0.9, inactive_opacity: 0.8, blur: 32.0, ..Default::default() };
+         let s = |j| seen_in(&look, &j);
+@@ -212,12 +219,20 @@ pub struct InputConf {
+     pub focus_follows_mouse: bool,
+     /// with it, on the Canvas: the view glides over to the window too, as Alt+Tab and Super+arrows do
+     pub hover_centers: bool,
++    /// what moves the canvas about, held with Super: "left" (or none; beside the windows only, on
++    /// one it moves that) or "middle" (the wheel pressed: anywhere, over a window too)
++    pub canvas_drag: Option<String>,
+     /// [input.mouse] and [input.touchpad]: libinput's settings for each
+     pub mouse: PointerConf,
+     pub touchpad: PointerConf,
+ }
+ 
+ impl InputConf {
++    /// Super and the wheel pressed move the canvas, in place of the left button
++    pub fn wheel_pans(&self) -> bool {
++        self.canvas_drag.as_deref().is_some_and(|b| matches!(b.trim().to_ascii_lowercase().as_str(), "middle" | "wheel"))
++    }
++
+     /// the keyboard's part: its layouts, variants and options
+     pub fn keyboard(&self) -> (&Option<String>, &Option<String>, &Option<String>) {
+         (&self.layout, &self.variant, &self.options)
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index af7d54f..5cbc932 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -2980,15 +2980,44 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         }
+     }
+ 
++    /// the canvas under the pointer held by `button` and moved with it till that's let go. false:
++    /// not in Canvas, or locked
++    fn canvas_hold(&mut self, button: u32, at: Point<f64, Logical>, serial: smithay::utils::Serial) -> bool {
++        use crate::shell::{SuperGrab, SuperKind};
++        use smithay::input::pointer::{Focus, GrabStartData};
++        if self.wm.mode != Mode::Drift || self.is_locked() {
++            return false;
++        }
++        // (the canvas under the pointer, kept till it's let go: the keys' screen was
++        // panned, another one when a window there had been focused by key (#277))
++        let s = self.screen_under_pointer();
++        let k = self.wm.screens.get(s).map_or(0, |x| x.active);
++        self.wm.pan_ws = self.wm.screens.get(s).map(|x| (x.name.clone(), k));
++        if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
++            ws.fling = None;
++        }
++        self.wm.pan_track.clear();
++        let start_data = GrabStartData { focus: None, button, location: at };
++        let grab = SuperGrab { start_data, window: None, kind: SuperKind::Pan { last: at } };
++        let pointer = self.pointer.clone();
++        pointer.set_grab(self, grab, serial, Focus::Clear);
++        self.drag_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
++        true
++    }
++
+     /// Super with the left or right mouse button on a window (as on niri and Hyprland): left drags
+     /// it (a floating or drifting one moves; a tile is dropped on another to swap with it), right
+-    /// resizes it (from the nearest corner; a tile's share follows the pointer). true: taken
++    /// resizes it (from the nearest corner; a tile's share follows the pointer). On the Canvas, left
++    /// beside the windows, or the wheel pressed anywhere, moves the canvas (canvas_drag). true: taken
+     pub fn super_button(&mut self, button: u32, serial: smithay::utils::Serial) -> bool {
+         use crate::shell::{PointerMoveSurfaceGrab, ResizeEdge, SuperGrab, SuperKind};
+         use smithay::input::pointer::{Focus, GrabStartData};
+         const LEFT: u32 = 0x110;
+         const RIGHT: u32 = 0x111;
+-        if button != LEFT && button != RIGHT {
++        const MIDDLE: u32 = 0x112;
++        // ([input] canvas_drag = "middle": the wheel pressed moves the canvas, not the left button)
++        let wheel_pans = self.wm.config.input.wheel_pans();
++        if button != LEFT && button != RIGHT && !(button == MIDDLE && wheel_pans) {
+             return false;
+         }
+         let pointer = self.pointer.clone();
+@@ -2996,25 +3025,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             return false;
+         }
+         let at = pointer.current_location();
+-        let Some((window, loc)) = self.window_under(at) else {
++        let under = self.window_under(at);
++        if button == MIDDLE {
++            // (over a window as well as beside one. A fullscreen one hides the canvas: the click is
++            // its own, as it is outside Canvas and in Desktop mode)
++            let full = under.as_ref().is_some_and(|(w, _)| self.wm.win(win_id(w)).is_some_and(|x| x.fullscreen));
++            return !full && !self.wm.desk.on && self.canvas_hold(button, at, serial);
++        }
++        let Some((window, loc)) = under else {
+             // (Canvas, nothing under it: the canvas itself is held and moved)
+-            if self.wm.mode == Mode::Drift && button == LEFT && !self.is_locked() {
+-                // (the canvas under the pointer, kept till it's let go: the keys' screen was
+-                // panned, another one when a window there had been focused by key (#277))
+-                let s = self.screen_under_pointer();
+-                let k = self.wm.screens.get(s).map_or(0, |x| x.active);
+-                self.wm.pan_ws = self.wm.screens.get(s).map(|x| (x.name.clone(), k));
+-                if let Some(ws) = self.wm.screens.get_mut(s).map(|sc| &mut sc.wss[k]) {
+-                    ws.fling = None;
+-                }
+-                self.wm.pan_track.clear();
+-                let start_data = GrabStartData { focus: None, button, location: at };
+-                let grab = SuperGrab { start_data, window: None, kind: SuperKind::Pan { last: at } };
+-                pointer.set_grab(self, grab, serial, Focus::Clear);
+-                self.drag_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
+-                return true;
+-            }
+-            return false;
++            return button == LEFT && !wheel_pans && self.canvas_hold(button, at, serial);
+         };
+         let id = win_id(&window);
+         let Some((s, k, _)) = self.wm.find(id) else { return false };

@@ -1,0 +1,207 @@
+diff --git a/monolith/native/strata/src/convert.rs b/monolith/native/strata/src/convert.rs
+index e341e27..7be1a16 100644
+--- a/monolith/native/strata/src/convert.rs
++++ b/monolith/native/strata/src/convert.rs
+@@ -2302,7 +2302,18 @@ fn seven_says(job: &Job, line: &str, size: u64, counts: bool) {
+         job.total.store(1000, Ordering::Relaxed);
+         job.done.store(p * 10, Ordering::Relaxed);
+     }
+-    if let Some(f) = files.filter(|_| counts) {
++    seven_at(job, files.filter(|_| counts), name);
++}
++
++/// …only the files so far and the one it is on (how far it is comes from elsewhere)
++fn seven_names(job: &Job, line: &str) {
++    if let Some((_, files, name)) = seven_line(line) {
++        seven_at(job, files, name);
++    }
++}
++
++fn seven_at(job: &Job, files: Option<u64>, name: Option<&str>) {
++    if let Some(f) = files {
+         job.items_done.store(f, Ordering::Relaxed);
+     }
+     if let Some(n) = name.and_then(|n| n.rsplit('/').next()) {
+@@ -2319,7 +2330,9 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
+     // (7z says how far it is itself; the others are watched: how far into the archive they have
+     // read, and the files they have made)
+     let size = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+-    let percent = |line: &str| seven_says(job, line, size, true);
++    // (what 7z will write in all, when its list says: how far it is then comes from what it has
++    // written, not from its percent)
++    let mut whole = None;
+     let mut gauge = ops::Gauge::File(archive, into);
+     job.items_done.store(0, Ordering::Relaxed);
+     let mut c;
+@@ -2336,7 +2349,8 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
+     // Not left to the version's name alone: an archive whose own list shows that trick, or a
+     // name outside the folder, goes to bsdtar too, or isn't unpacked)
+     } else if let Some(z) = t.sevenz.filter(|z| !(old_p7zip(z) && util::has("bsdtar"))) {
+-        match unsafe_entry(z, archive) {
++        let list = seven_list(z, archive);
++        match list.as_deref().and_then(unsafe_in_list) {
+             Some(_) if util::has("bsdtar") => {
+                 c = Command::new("bsdtar");
+                 c.arg("-xf").arg(archive).arg("-C").arg(into);
+@@ -2347,7 +2361,11 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
+                 let mut o = std::ffi::OsString::from("-o");
+                 o.push(into);
+                 c.args(["x", "-y", "-bsp1", "-bso0", "-p"]).arg(o).arg(archive);
+-                gauge = ops::Gauge::None;
++                // (these keep every file's size; a .gz only the last 32 bits of it)
++                if cfg!(target_os = "linux") && ["7z", "zip", "rar"].contains(&ext.as_str()) {
++                    whole = list.as_deref().and_then(unpacked_size);
++                }
++                gauge = whole.map_or(ops::Gauge::None, ops::Gauge::Writes);
+             }
+         }
+     } else if ext == "zip" && t.unzip {
+@@ -2359,17 +2377,30 @@ pub fn unpack(job: &Job, archive: &Path, into: &Path) -> Result<(), String> {
+     } else {
+         return Err(tr("Opening this archive needs 7z").into());
+     }
+-    ops::run_gauged(job, &mut c, gauge, percent)
++    ops::run_gauged(job, &mut c, gauge, |line| match whole {
++        Some(_) => seven_names(job, line),
++        None => seven_says(job, line, size, true),
++    })
+ }
+ 
+-/// what an archive's list (7z's own) shows that must not be unpacked by a program trusted
+-/// blindly, if anything: a name that leaves the folder ("/x", "../x"), or a file that goes
+-/// under a link the archive makes itself
+-fn unsafe_entry(z: &str, archive: &Path) -> Option<String> {
++/// an archive's list, as 7z tells it
++fn seven_list(z: &str, archive: &Path) -> Option<String> {
+     let out = util::output_within(Command::new(z).args(["l", "-slt", "-ba", "-p", "--"]).arg(archive).stderr(std::process::Stdio::null()), std::time::Duration::from_secs(20))?;
+-    unsafe_in_list(&String::from_utf8_lossy(&out.stdout))
++    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+ }
+ 
++/// the bytes all of a list's files are once unpacked (None: it doesn't say for every one)
++fn unpacked_size(list: &str) -> Option<u64> {
++    let mut all = 0u64;
++    for v in list.lines().filter_map(|l| l.strip_prefix("Size = ")) {
++        all = all.checked_add(v.trim().parse().ok()?)?;
++    }
++    Some(all).filter(|n| *n > 0)
++}
++
++/// what an archive's list (7z's own) shows that must not be unpacked by a program trusted
++/// blindly, if anything: a name that leaves the folder ("/x", "../x"), or a file that goes
++/// under a link the archive makes itself
+ fn unsafe_in_list(list: &str) -> Option<String> {
+     let (mut links, mut names) = (Vec::new(), Vec::new());
+     let (mut path, mut link) = (None::<String>, false);
+@@ -2757,7 +2788,7 @@ mod tests {
+         std::fs::create_dir_all(d.join("out")).unwrap();
+         let py = "import zipfile,stat,sys\nz=zipfile.ZipFile(sys.argv[1],'w')\ni=zipfile.ZipInfo('l');i.create_system=3;i.external_attr=(stat.S_IFLNK|0o777)<<16;z.writestr(i,sys.argv[2])\nz.writestr('l/owned.txt','x')\nz.close()";
+         assert!(Command::new("python3").args(["-I", "-c", py]).arg(d.join("evil.zip")).arg(d.join("target")).status().unwrap().success());
+-        assert!(unsafe_entry("7z", &d.join("evil.zip")).is_some());
++        assert!(seven_list("7z", &d.join("evil.zip")).as_deref().and_then(unsafe_in_list).is_some());
+         let ctx = egui::Context::default();
+         let d2 = d.clone();
+         let j = ops::spawn("t", &ctx, move |job| unpack(job, &d2.join("evil.zip"), &d2.join("out")));
+@@ -2771,6 +2802,51 @@ mod tests {
+     use super::*;
+     use std::sync::atomic::Ordering;
+ 
++    #[test]
++    fn what_an_archive_is_once_unpacked() {
++        let list = "Path = a\nSize = 0\nPacked Size = 0\nAttributes = D\n\nPath = a/b\nSize = 1500\nPacked Size = 70\n\nPath = c\nSize = 500\nPacked Size = \n";
++        assert_eq!(unpacked_size(list), Some(2000));
++        assert_eq!(unpacked_size("Path = a\nSize = \n\nPath = b\nSize = 5\n"), None);
++        assert_eq!(unpacked_size(""), None);
++    }
++
++    /// how far a 7z is comes from what it has written: seen between its whole percents too
++    #[test]
++    #[cfg(target_os = "linux")]
++    fn a_7z_unpacking_counts_what_it_has_written() {
++        if !util::has("7z") {
++            return;
++        }
++        let d = scratch("written");
++        let (mut data, mut x) = (vec![0u8; 256 << 20], 1u64);
++        for b in data.chunks_mut(8) {
++            x ^= x << 13;
++            x ^= x >> 7;
++            x ^= x << 17;
++            // (half of it noise: slow enough to unpack to be looked at on its way)
++            b.copy_from_slice(&(x & 0x0f0f_0f0f_0f0f_0f0f).to_le_bytes()[..b.len()]);
++        }
++        std::fs::write(d.join("big.bin"), &data).unwrap();
++        assert!(Command::new("7z").args(["a", "-mx=1", "-bso0", "-bsp0", "t.7z", "big.bin"]).current_dir(&d).status().unwrap().success());
++        let (a, into) = (d.join("t.7z"), d.join("out"));
++        std::fs::create_dir(&into).unwrap();
++        let ctx = egui::Context::default();
++        let j = ops::spawn("t", &ctx, move |job| unpack(job, &a, &into));
++        let mut seen = Vec::new();
++        while !j.finished.load(Ordering::SeqCst) {
++            seen.push(j.done.load(Ordering::Relaxed));
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        }
++        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "never back: {seen:?}");
++        assert_eq!(std::fs::read(d.join("out/big.bin")).unwrap(), data);
++        let total = j.total.load(Ordering::Relaxed);
++        seen.dedup();
++        eprintln!("in all {total}, places seen {seen:?}");
++        assert_eq!(total, data.len() as u64);
++        assert!(seen.iter().any(|n| *n > 0 && *n < total && n % (total / 100) != 0), "between whole percents: {seen:?}");
++        let _ = std::fs::remove_dir_all(&d);
++    }
++
+     #[test]
+     fn seven_zip_s_progress_lines() {
+         assert_eq!(seven_line("  0%"), Some((0, None, None)));
+diff --git a/monolith/native/strata/src/ops.rs b/monolith/native/strata/src/ops.rs
+index 87b97c8..b91793a 100644
+--- a/monolith/native/strata/src/ops.rs
++++ b/monolith/native/strata/src/ops.rs
+@@ -1966,6 +1966,9 @@ pub fn undo(ctx: &egui::Context, what: Undo) -> JobRef {
+ /// how a program's progress is told when it doesn't say it itself (Linux: read from /proc; where
+ /// that can't be done, there is no telling and the bar says so)
+ pub enum Gauge<'a> {
++    /// how much it has written, of this many bytes in all (7z, whose own percent only comes in
++    /// whole steps: on a big archive the speed went up and down with each)
++    Writes(u64),
+     None,
+     /// it reads this file through (an archive unpacked): how far into it it is, in bytes; and
+     /// the folder it fills, its files counted as they come
+@@ -2019,6 +2022,12 @@ fn read_so_far(pid: libc::pid_t) -> Option<u64> {
+     io.lines().find_map(|l| l.strip_prefix("rchar:")).and_then(|v| v.trim().parse().ok())
+ }
+ 
++/// how many bytes a program has written so far
++fn written_so_far(pid: libc::pid_t) -> Option<u64> {
++    let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
++    io.lines().find_map(|l| l.strip_prefix("wchar:")).and_then(|v| v.trim().parse().ok())
++}
++
+ /// a program held where it is, or let go on, with the ones it started
+ fn hold(pid: libc::pid_t, stop: bool) {
+     signal_all(pid, if stop { libc::SIGSTOP } else { libc::SIGCONT });
+@@ -2097,6 +2106,10 @@ pub fn run_gauged(job: &Job, cmd: &mut std::process::Command, gauge: Gauge, mut
+             Gauge::File(_, into) => Some(into.to_path_buf()),
+             _ => None,
+         };
++        let writes = match gauge {
++            Gauge::Writes(n) if n > 0 => Some(n),
++            _ => None,
++        };
+         let reads = match gauge {
+             Gauge::Reads(n) if n > 0 => Some(n),
+             _ => None,
+@@ -2154,6 +2167,12 @@ pub fn run_gauged(job: &Job, cmd: &mut std::process::Command, gauge: Gauge, mut
+                             job.done.store(at.min(*len), Ordering::Relaxed);
+                             last = at;
+                         }
++                    } else if let Some(all) = writes {
++                        if let Some(n) = written_so_far(pid) {
++                            job.count_in(Unit::Bytes);
++                            job.total.store(all, Ordering::Relaxed);
++                            job.done.store(n.min(all), Ordering::Relaxed);
++                        }
+                     } else if let Some(all) = reads {
+                         if let Some(n) = read_so_far(pid) {
+                             if n >= all - all / 100 {

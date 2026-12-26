@@ -3,7 +3,7 @@
 Nothing of yours is deleted: what was there first is kept in ~/.local/share/bedrock-dotfiles/original."""
 import configparser, glob, json, os, re, shutil, struct, subprocess, sys, time
 H = os.path.expanduser('~'); STATE = H + '/.local/share/bedrock-dotfiles'; ORIG = STATE + '/original'; NEW = STATE + '/created.txt'
-SERVICES = ['theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service']; NOW = time.strftime('%Y%m%d-%H%M%S')
+SERVICES = ['theme-live.path', 'theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service']; NOW = time.strftime('%Y%m%d-%H%M%S')
 PREFS = ('toolkit.legacyUserProfileCustomizations.stylesheets', 'browser.tabs.allow_transparent_browser')
 
 def say(s): print('  ' + s, flush=True)
@@ -136,6 +136,8 @@ def install(pay):
     if not os.path.exists(d['wallpaper']['path']):   # (installed without the wallpapers)
         w = H + '/Pictures/Wallpapers'; have = [x for x in sorted(os.listdir(w)) if x.lower().endswith(('.jpg', '.jpeg', '.png', '.webp'))] if os.path.isdir(w) else []
         if have: d['wallpaper']['path'] = f"{w}/{'default.webp' if 'default.webp' in have else have[0]}"; json.dump(d, open(n, 'w'), indent=2)
+    w = H + '/.config/bedrock/wallpaper'   # (what's shown at login)
+    if not os.path.exists(open(w).read().strip()): open(w, 'w').write(d['wallpaper']['path'] + '\n')
     fit(); mime(pay + '/mimeapps.list'); librewolf(pay + '/librewolf')
     run('fc-cache', H + '/.local/share/fonts'); run('update-desktop-database', H + '/.local/share/applications')
     for k, v in (('icon-theme', 'YAMIS'), ('gtk-theme', 'adw-gtk3-dark'), ('color-scheme', 'prefer-dark'), ('cursor-theme', 'Bibata-Modern-Ice'), ('cursor-size', '24')):

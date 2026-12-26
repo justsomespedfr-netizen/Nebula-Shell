@@ -1,0 +1,117 @@
+diff --git a/monolith/native/bedrock/src/round.rs b/monolith/native/bedrock/src/round.rs
+index fbed3f5..d249942 100644
+--- a/monolith/native/bedrock/src/round.rs
++++ b/monolith/native/bedrock/src/round.rs
+@@ -416,6 +416,8 @@ pub struct Glass<T> {
+     pub src: Rectangle<f64, BufferCoords>,
+     /// the bar on the screen (physical)
+     pub geo: Rectangle<i32, Physical>,
++    /// the whole picture on the screen (physical)
++    pub wall: Rectangle<i32, Physical>,
+     /// its top corners (physical px)
+     pub radius: f32,
+     /// its bottom ones
+@@ -463,17 +465,23 @@ where
+         if dst.is_empty() || src.size.w <= 0.0 || src.size.h <= 0.0 {
+             return Ok(());
+         }
+-        let cut: Vec<Rectangle<i32, Physical>>;
+-        let damage = match &self.only {
+-            Some(only) => {
+-                cut = damage.iter().flat_map(|d| only.iter().filter_map(|b| b.intersection(*d))).collect();
+-                if cut.is_empty() {
+-                    return Ok(());
+-                }
+-                &cut[..]
+-            }
+-            None => damage,
+-        };
++        // (where it's drawn now, and what's under it there: a zoomed canvas draws it smaller, but
++        // not the wallpaper. `src` is what's under it at its own size: drawn from that, the glass
++        // showed another, bigger part of the wallpaper squeezed into it, past its edge even)
++        let (whole, src) = glass_in_dst(self.src, src, dst, self.wall, self.tex_size);
++        if whole.is_empty() {
++            return Ok(());
++        }
++        // (what's to be drawn, from the whole glass's corner: `dst` may be a part of it)
++        let off = dst.loc - whole.loc;
++        let mut boxes: Vec<Rectangle<i32, Physical>> = damage.iter().map(|d| Rectangle::new(d.loc + off, d.size)).collect();
++        if let Some(only) = &self.only {
++            boxes = boxes.iter().flat_map(|d| only.iter().filter_map(|b| b.intersection(*d))).collect();
++        }
++        if boxes.is_empty() {
++            return Ok(());
++        }
++        let (dst, damage) = (whole, &boxes[..]);
+         let k = dst.size.w as f32 / self.geo.size.w.max(1) as f32;
+         let u = vec![
+             Uniform::new("tex_size", (self.tex_size.w as f32, self.tex_size.h as f32)),
+@@ -493,6 +501,23 @@ where
+     }
+ }
+ 
++/// a glass whose part `src` (of `full`, what's under it at its own size) is drawn at `dst`: all of
++/// it where it's drawn now, and the part of the wallpaper's picture (`tex` big, drawn at `wall`)
++/// that's really under it there
++fn glass_in_dst(full: Rectangle<f64, BufferCoords>, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, wall: Rectangle<i32, Physical>, tex: Size<i32, BufferCoords>) -> (Rectangle<i32, Physical>, Rectangle<f64, BufferCoords>) {
++    let (kx, ky) = (dst.size.w as f64 / src.size.w.max(1e-6), dst.size.h as f64 / src.size.h.max(1e-6));
++    let whole = Rectangle::<i32, Physical>::new(
++        ((dst.loc.x as f64 - (src.loc.x - full.loc.x) * kx).round() as i32, (dst.loc.y as f64 - (src.loc.y - full.loc.y) * ky).round() as i32).into(),
++        ((full.size.w * kx).round() as i32, (full.size.h * ky).round() as i32).into(),
++    );
++    let (fx, fy) = (tex.w as f64 / wall.size.w.max(1) as f64, tex.h as f64 / wall.size.h.max(1) as f64);
++    let from = Rectangle::new(
++        ((whole.loc.x - wall.loc.x) as f64 * fx, (whole.loc.y - wall.loc.y) as f64 * fy).into(),
++        (whole.size.w as f64 * fx, whole.size.h as f64 * fy).into(),
++    );
++    (whole, from)
++}
++
+ /// a rounded border round a window: the window's box grown by its width on each side
+ #[derive(Debug, Clone)]
+ pub struct RoundBorder {
+@@ -723,9 +748,30 @@ impl<E: Element> Rounded<E> {
+ 
+ #[cfg(test)]
+ mod clip_tests {
+-    use super::clip_in_dst;
++    use super::{clip_in_dst, glass_in_dst};
+     use smithay::utils::{Point, Rectangle, Size};
+ 
++    #[test]
++    fn the_glass_shows_whats_under_it_when_zoomed() {
++        // (a 1000 × 500 screen, its wallpaper's picture twice as big; a window 800 × 400 at (100, 50))
++        let wall = Rectangle::new(Point::from((0, 0)), Size::from((1000, 500)));
++        let tex = Size::from((2000, 1000));
++        let geo = Rectangle::new(Point::from((100, 50)), Size::from((800, 400)));
++        let full = Rectangle::new(Point::from((200.0, 100.0)), Size::from((1600.0, 800.0)));
++        // (as it is: what it was made with)
++        assert_eq!(glass_in_dst(full, full, geo, wall, tex), (geo, full));
++        // (zoomed out to half about its corner: what's under the smaller box, not the big one)
++        let dst = Rectangle::new(Point::from((100, 50)), Size::from((400, 200)));
++        let under = Rectangle::new(Point::from((200.0, 100.0)), Size::from((800.0, 400.0)));
++        assert_eq!(glass_in_dst(full, full, dst, wall, tex), (dst, under));
++        // (its left half off the screen: only the right one drawn, the corners still the whole's)
++        let part = Rectangle::new(Point::from((1000.0, 100.0)), Size::from((800.0, 800.0)));
++        let dst = Rectangle::new(Point::from((0, 50)), Size::from((200, 200)));
++        let (whole, from) = glass_in_dst(full, part, dst, wall, tex);
++        assert_eq!(whole, Rectangle::new(Point::from((-200, 50)), Size::from((400, 200))));
++        assert_eq!(from, Rectangle::new(Point::from((-400.0, 100.0)), Size::from((800.0, 400.0))));
++    }
++
+     #[test]
+     fn the_box_follows_a_zoomed_picture() {
+         // (a window 800 × 600 at (100, 50), its box the whole of it, a 800 × 600 buffer)
+diff --git a/monolith/native/bedrock/src/shell/element.rs b/monolith/native/bedrock/src/shell/element.rs
+index ec99d65..9e2a623 100644
+--- a/monolith/native/bedrock/src/shell/element.rs
++++ b/monolith/native/bedrock/src/shell/element.rs
+@@ -490,7 +490,7 @@ where
+         mine.1.increment();
+         mine.2 = Some(key);
+     }
+-    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, radius, bottom: 0.0, only: None, samples: 48.0, blur: blur * fx as f32, alpha })
++    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, wall: wr, radius, bottom: 0.0, only: None, samples: 48.0, blur: blur * fx as f32, alpha })
+ }
+ 
+ /// the colour most of a row of a window's picture is (RGBA bytes as read, premultiplied):

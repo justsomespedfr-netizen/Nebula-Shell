@@ -6,7 +6,7 @@
 # Undo:  python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
 set -euo pipefail
 
-BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/bedrock-dotfiles/releases/download/v1}"
+BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/bedrock-dotfiles/releases/download/v2}"
 
 NEEDED=(
     # Bedrock, Monolith and what they call
@@ -16,11 +16,12 @@ NEEDED=(
     matugen imagemagick ffmpeg mpv cava songrec zbar tesseract tesseract-data-eng
     pipewire pipewire-pulse pipewire-alsa wireplumber libpulse pavucontrol pamixer playerctl alsa-utils easyeffects lsp-plugins-lv2
     bluez bluez-utils networkmanager iw brightnessctl ddcutil acpi upower lm_sensors libnotify zenity
+    quickshell awww hyprpolkitagent xdg-user-dirs   # the launcher and menus, the wallpaper, password prompts
     wl-clipboard cliphist wl-clip-persist grim slurp satty wf-recorder gpu-screen-recorder swaylock wlsunset wmctrl
     qt5ct qt6ct qt5-wayland qt6-wayland adw-gtk-theme adwaita-icon-theme papirus-icon-theme
     ttf-jetbrains-mono ttf-jetbrains-mono-nerd ttf-material-symbols-variable noto-fonts noto-fonts-cjk noto-fonts-emoji
     # the terminal and launcher
-    kitty foot rofi zsh zsh-autosuggestions zsh-syntax-highlighting zsh-history-substring-search starship fastfetch btop cmatrix
+    kitty rofi zsh zsh-autosuggestions zsh-syntax-highlighting zsh-history-substring-search starship fastfetch btop cmatrix
     eza fd ripgrep fzf zoxide git-delta gdu yazi neovim nano gcc pkgconf pango cairo ncurses
     # the browser, and the apps files open in
     librewolf mission-center mousepad loupe zathura zathura-pdf-mupdf file-roller
@@ -95,9 +96,9 @@ main() {
     tmp=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/bedrock-dotfiles.XXXXXX" 2>/dev/null || mktemp -d)
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" EXIT
-    say "Downloading the desktop (77 MB)"
+    say "Downloading the desktop (69 MB)"
     curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
-    echo "3aae86aedce81311cbd1495424a0ae14f568cd8360a28b1851ee779c02f270b7  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
+    echo "1eb828eb9744257b28c69eb69c29b9a927583982214f49b71f764500e6d96673  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     [ -z "$pkgs" ] || packages
     command -v zstd >/dev/null && command -v python3 >/dev/null || die "zstd and python are needed."
@@ -134,7 +135,7 @@ main() {
 
     say "Done"
     echo "   Restart (the system was updated), then pick Bedrock on the login screen, or run start-bedrock from a text console."
-    echo "   Super: app launcher    Super+Return: terminal    Super+B: LibreWolf    Super+S: settings    Super+P: all keys"
+    echo "   Super: app launcher    Super+Return: terminal    Super+B: LibreWolf    Super+W: wallpaper    Super+Q: close"
     pacman -T lavat >/dev/null || echo "   Optional, from the AUR: paru -S lavat   (the lava lamp; it's themed already)"
     echo "   To go back: python3 ~/.local/share/bedrock-dotfiles/setup.py --undo"
 }

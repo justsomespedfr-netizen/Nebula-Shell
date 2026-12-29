@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Bedrock desktop, as on the PC: Bedrock + Monolith, live colours, Rofi, kitty, LibreWolf.
-# For CachyOS and other Arch-based systems.   curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/bedrock-dotfiles/main/install.sh | bash
+# For CachyOS and other Arch-based systems.   curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install.sh | bash
 #   ... | bash -s -- --no-wallpapers    with one wallpaper, not Monolith's whole collection (213 MB)
 #   ... | bash -s -- --no-packages      the files only
 # Undo:  python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
 set -euo pipefail
 
-BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/bedrock-dotfiles/releases/download/v3}"
+BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v3}"
 
 NEEDED=(
     # Bedrock, Monolith and what they call
@@ -86,7 +86,7 @@ main() {
     free=$(df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1024)}')
     [ "$free" -gt 3000 ] || die "only $free MB free in your home folder; this needs about 3000."
 
-    say "Bedrock desktop for $(id -un) on $(uname -n)"
+    say "Nebula Shell for $(id -un) on $(uname -n)"
     echo "   Replaces your kitty, zsh, Rofi and other listed settings; what you have now is kept and can be put back."
     if [ -n "$TTY" ]; then
         read -rp "   Go on? [Y/n] " a <"$IN" || a=n

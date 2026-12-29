@@ -1,8 +1,8 @@
-# Bedrock dotfiles
+# Nebula Shell
 
 A [Monolith](https://github.com/apolloKapa/monolith) + Bedrock desktop with real blur behind see-through windows, and colours that follow the wallpaper everywhere, live: the launcher and menus, kitty, Rofi, cava, btop, GTK and Qt apps, and LibreWolf.
 
-It comes with **Nebula Shell**, a space-themed set of its own:
+What makes it Nebula Shell:
 
 - a settings panel for Wi-Fi, Bluetooth, sound, displays, mouse, wallpaper, visuals, effects, windows, shortcuts and power
 - a lock screen, a logout animation and a power menu, with your windows orbiting a planet
@@ -16,7 +16,7 @@ It comes with **Nebula Shell**, a space-themed set of its own:
 For CachyOS and other Arch-based systems, x86_64:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/bedrock-dotfiles/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install.sh | bash
 ```
 
 It asks before it starts. Then it updates the system, installs the packages it needs, puts the settings in place and adds Bedrock to the login screen. Restart and pick **Bedrock** there.
@@ -91,7 +91,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 
 ## What's in here
 
-- `install.sh`: the installer. The files it puts in place are in the [release](https://github.com/justsomespedfr-netizen/bedrock-dotfiles/releases).
+- `install.sh`: the installer. The files it puts in place are in the [release](https://github.com/justsomespedfr-netizen/Nebula-Shell/releases).
 - `src/`: how the installer and the release are made (`build.py --public OWNER/REPO TAG`).
 - `patches/`: the source of the changes to Bedrock, Monolith and Strata 8.1.0.
 

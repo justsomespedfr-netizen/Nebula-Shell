@@ -91,7 +91,7 @@ main() {
     free=$(df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1024)}')
     [ "$free" -gt 3000 ] || die "only $free MB free in your home folder; this needs about 3000."
 
-    say "Bedrock desktop for $(id -un) on $(uname -n)"
+    say "Nebula Shell for $(id -un) on $(uname -n)"
     echo "   Replaces your kitty, zsh, Rofi and other listed settings; what you have now is kept and can be put back."
     if [ -n "$TTY" ]; then
         read -rp "   Go on? [Y/n] " a <"$IN" || a=n

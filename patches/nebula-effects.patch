@@ -1,0 +1,1638 @@
+diff --git a/monolith/native/bedrock/src/backfx.rs b/monolith/native/bedrock/src/backfx.rs
+index 0e8dd7d..73c6729 100644
+--- a/monolith/native/bedrock/src/backfx.rs
++++ b/monolith/native/bedrock/src/backfx.rs
+@@ -47,10 +47,28 @@ pub struct PanelGlass(pub Mutex<Option<PanelGlassState>>);
+ pub struct PanelGlassState {
+     pub under: (Id, CommitCounter, Option<(usize, [u32; 4], u32)>),
+     pub shape: BlurRegion,
++    /// how far it's come in (0 to 1), and when that was
++    pub level: f32,
++    pub at: Option<std::time::Instant>,
+ }
++impl PanelGlassState {
++    /// asked for (or not any more): a step towards there, slowly enough to be seen. How strong it is now
++    pub fn step(&mut self, wanted: bool, now: std::time::Instant) -> f32 {
++        // (nothing was drawn for a while: it starts from here, not from then)
++        let dt = self.at.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32()).min(0.04);
++        let was = self.level;
++        self.level = (self.level + (if wanted { dt } else { -dt }) / COMES).clamp(0.0, 1.0);
++        if self.level != was {
++            self.under.1.increment();
++        }
++        self.level * self.level * (3.0 - 2.0 * self.level)
++    }
++}
++/// how long a panel's glass takes to come, and to go (s)
++const COMES: f32 = 0.18;
+ impl Default for PanelGlassState {
+     fn default() -> Self {
+-        PanelGlassState { under: (Id::new(), CommitCounter::default(), None), shape: BlurRegion::default() }
++        PanelGlassState { under: (Id::new(), CommitCounter::default(), None), shape: BlurRegion::default(), level: 0.0, at: None }
+     }
+ }
+ 
+diff --git a/monolith/native/bedrock/src/behind.rs b/monolith/native/bedrock/src/behind.rs
+index 5cf9ac1..b099264 100644
+--- a/monolith/native/bedrock/src/behind.rs
++++ b/monolith/native/bedrock/src/behind.rs
+@@ -69,7 +69,7 @@ pub struct Behind {
+ }
+ 
+ /// how many times smaller (as a power of two) it's blurred: enough that a wide blur costs little
+-fn halvings(blur: f32) -> u32 {
++pub(crate) fn halvings(blur: f32) -> u32 {
+     (sigma(blur) / 2.2).max(1.0).log2().floor().clamp(0.0, 3.0) as u32
+ }
+ /// a blur's strength as the old one looked (a disc `blur` wide, thinning out)
+@@ -143,7 +143,8 @@ void main() {
+ }
+ ";
+ 
+-unsafe fn compile(gl: &ffi::Gles2) -> Result<(u32, i32, i32, i32), String> {
++/// a program that fills a picture (`at`: 0 to 1 over it), and where its three settings go
++pub(crate) unsafe fn compile(gl: &ffi::Gles2, fragment: &str, names: [&std::ffi::CStr; 3]) -> Result<(u32, i32, i32, i32), String> {
+     let shader = |kind: u32, text: &str| -> Result<u32, String> {
+         let s = gl.CreateShader(kind);
+         gl.ShaderSource(s, 1, &(text.as_ptr() as *const _), &(text.len() as i32));
+@@ -159,7 +160,7 @@ unsafe fn compile(gl: &ffi::Gles2) -> Result<(u32, i32, i32, i32), String> {
+         Ok(s)
+     };
+     let v = shader(ffi::VERTEX_SHADER, VERTEX)?;
+-    let f = shader(ffi::FRAGMENT_SHADER, FRAGMENT).inspect_err(|_| gl.DeleteShader(v))?;
++    let f = shader(ffi::FRAGMENT_SHADER, fragment).inspect_err(|_| gl.DeleteShader(v))?;
+     let p = gl.CreateProgram();
+     gl.AttachShader(p, v);
+     gl.AttachShader(p, f);
+@@ -173,12 +174,12 @@ unsafe fn compile(gl: &ffi::Gles2) -> Result<(u32, i32, i32, i32), String> {
+         return Err("it didn't link".into());
+     }
+     let u = |n: &std::ffi::CStr| gl.GetUniformLocation(p, n.as_ptr() as *const _);
+-    Ok((p, u(c"tex"), u(c"along"), u(c"sigma")))
++    Ok((p, u(names[0]), u(names[1]), u(names[2])))
+ }
+ 
+ fn program(r: &mut GlesRenderer) -> Option<u32> {
+     if r.egl_context().user_data().get::<Program>().is_none() {
+-        let p = match r.with_context(|gl| unsafe { compile(gl) }) {
++        let p = match r.with_context(|gl| unsafe { compile(gl, FRAGMENT, [c"tex", c"along", c"sigma"]) }) {
+             Ok(Ok(p)) => Some(p),
+             Ok(Err(e)) => {
+                 tracing::warn!("blur behind windows: the shader didn't compile: {e}");
+@@ -355,6 +356,103 @@ fn screen(f: &mut GlesFrame<'_, '_>) -> Option<Rectangle<i32, Physical>> {
+     Some(Rectangle::from_size((v[2], v[3]).into()))
+ }
+ 
++/// `last` blurred, along one side into `aside` and along the other back into it
++unsafe fn both_ways(gl: &ffi::Gles2, (p, u_tex, u_along, u_sigma): (u32, i32, i32, i32), fb: u32, last: u32, aside: u32, size: Size<i32, Buffer>, (sx, sy): (f32, f32)) {
++    gl.UseProgram(p);
++    gl.ActiveTexture(ffi::TEXTURE0);
++    gl.Uniform1i(u_tex, 0);
++    gl.Viewport(0, 0, size.w, size.h);
++    for (from, to, along, s) in [(last, aside, (1.0 / size.w as f32, 0.0), sx), (aside, last, (0.0, 1.0 / size.h as f32), sy)] {
++        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fb);
++        gl.FramebufferTexture2D(ffi::DRAW_FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, to, 0);
++        gl.BindTexture(ffi::TEXTURE_2D, from);
++        for (k, v) in [(ffi::TEXTURE_MIN_FILTER, ffi::LINEAR), (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR), (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE), (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE)] {
++            gl.TexParameteri(ffi::TEXTURE_2D, k, v as i32);
++        }
++        gl.Uniform2f(u_along, along.0, along.1);
++        gl.Uniform1f(u_sigma, s.max(0.3));
++        gl.DrawArrays(ffi::TRIANGLES, 0, 3);
++    }
++}
++
++/// `draw` with `tex` drawn into, all as it was after
++pub(crate) unsafe fn into(gl: &ffi::Gles2, tex: u32, size: Size<i32, Buffer>, draw: impl FnOnce()) {
++    let (mut was, mut view, mut fb) = (0, [0i32; 4], 0u32);
++    gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut was);
++    gl.GetIntegerv(ffi::VIEWPORT, view.as_mut_ptr());
++    let (scissor, blend) = (gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE, gl.IsEnabled(ffi::BLEND) == ffi::TRUE);
++    gl.Disable(ffi::SCISSOR_TEST);
++    gl.Disable(ffi::BLEND);
++    gl.GenFramebuffers(1, &mut fb);
++    gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fb);
++    gl.FramebufferTexture2D(ffi::DRAW_FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
++    gl.Viewport(0, 0, size.w, size.h);
++    draw();
++    gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, was as u32);
++    gl.DeleteFramebuffers(1, &fb);
++    gl.Viewport(view[0], view[1], view[2], view[3]);
++    if scissor {
++        gl.Enable(ffi::SCISSOR_TEST);
++    }
++    if blend {
++        gl.Enable(ffi::BLEND);
++    }
++}
++
++/// a whole picture made smaller step by step into `steps`, the last of them blurred `blur` of the
++/// picture's pixels (soft.rs). False: it can't be read, or there's no shader
++pub(crate) fn soften(r: &mut GlesRenderer, tex: &GlesTexture, steps: &[GlesTexture], aside: &GlesTexture, blur: f32) -> bool {
++    if program(r).is_none() {
++        return false;
++    }
++    let Some(program) = r.egl_context().user_data().get::<Program>().and_then(|p| p.0) else { return false };
++    let sizes: Vec<_> = std::iter::once(tex).chain(steps).map(|t| (t.tex_id(), t.size())).collect();
++    let (Some(&(last, ls)), true, whole, aside) = (sizes.last(), sizes.len() > 1, tex.size(), aside.tex_id()) else { return false };
++    let done = r.with_context(|gl| unsafe {
++        let (mut draw, mut read, mut view) = (0, 0, [0i32; 4]);
++        gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut draw);
++        gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut read);
++        gl.GetIntegerv(ffi::VIEWPORT, view.as_mut_ptr());
++        let (scissor, blend) = (gl.IsEnabled(ffi::SCISSOR_TEST) == ffi::TRUE, gl.IsEnabled(ffi::BLEND) == ffi::TRUE);
++        gl.Disable(ffi::SCISSOR_TEST);
++        gl.Disable(ffi::BLEND);
++        let mut fb = [0u32; 2];
++        gl.GenFramebuffers(2, fb.as_mut_ptr());
++        let mut fine = true;
++        for two in sizes.windows(2) {
++            let ((from, a), (to, b)) = (two[0], two[1]);
++            for (target, fb, tex) in [(ffi::READ_FRAMEBUFFER, fb[1], from), (ffi::DRAW_FRAMEBUFFER, fb[0], to)] {
++                gl.BindFramebuffer(target, fb);
++                gl.FramebufferTexture2D(target, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, tex, 0);
++                fine &= gl.CheckFramebufferStatus(target) == ffi::FRAMEBUFFER_COMPLETE;
++            }
++            if !fine {
++                break;
++            }
++            gl.BlitFramebuffer(0, 0, a.w, a.h, 0, 0, b.w, b.h, ffi::COLOR_BUFFER_BIT, ffi::LINEAR);
++        }
++        if fine {
++            let s = (sigma(blur) * ls.w as f32 / whole.w as f32, sigma(blur) * ls.h as f32 / whole.h as f32);
++            both_ways(gl, program, fb[0], last, aside, ls, s);
++        }
++        gl.BindTexture(ffi::TEXTURE_2D, 0);
++        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, draw as u32);
++        gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, read as u32);
++        gl.DeleteFramebuffers(2, fb.as_ptr());
++        gl.Viewport(view[0], view[1], view[2], view[3]);
++        if scissor {
++            gl.Enable(ffi::SCISSOR_TEST);
++        }
++        if blend {
++            gl.Enable(ffi::BLEND);
++        }
++        // (an error of its own isn't left for whoever looks next)
++        while gl.GetError() != ffi::NO_ERROR {}
++        fine
++    });
++    done.unwrap_or(false)
++}
++
+ /// what's drawn so far at `dst` copied, smaller, and blurred
+ fn take(f: &mut GlesFrame<'_, '_>, b: &mut Behind, dst: Rectangle<i32, Physical>, blur: f32) -> Result<(), GlesError> {
+     let Some(part) = screen(f).and_then(|s| dst.intersection(s)) else { return Ok(()) };
+@@ -398,22 +496,9 @@ fn take(f: &mut GlesFrame<'_, '_>, b: &mut Behind, dst: Rectangle<i32, Physical>
+             }
+         }
+         if blur > 0.5 {
+-            gl.UseProgram(p);
+-            gl.ActiveTexture(ffi::TEXTURE0);
+-            gl.Uniform1i(u_tex, 0);
+-            gl.Viewport(0, 0, ls.w, ls.h);
+             // (a part cut off by the screen's edge fills the textures too: each side by its own measure)
+             let (sx, sy) = (sigma(blur) * ls.w as f32 / part.size.w as f32, sigma(blur) * ls.h as f32 / part.size.h as f32);
+-            for (from, to, along, s) in [(last, aside, (1.0 / ls.w as f32, 0.0), sx), (aside, last, (0.0, 1.0 / ls.h as f32), sy)] {
+-                hold(ffi::DRAW_FRAMEBUFFER, fb[0], to);
+-                gl.BindTexture(ffi::TEXTURE_2D, from);
+-                for (k, v) in [(ffi::TEXTURE_MIN_FILTER, ffi::LINEAR), (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR), (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE), (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE)] {
+-                    gl.TexParameteri(ffi::TEXTURE_2D, k, v as i32);
+-                }
+-                gl.Uniform2f(u_along, along.0, along.1);
+-                gl.Uniform1f(u_sigma, s.max(0.3));
+-                gl.DrawArrays(ffi::TRIANGLES, 0, 3);
+-            }
++            both_ways(gl, (p, u_tex, u_along, u_sigma), fb[0], last, aside, ls, (sx, sy));
+         } else {
+             gl.BindTexture(ffi::TEXTURE_2D, last);
+             gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+diff --git a/monolith/native/bedrock/src/lib.rs b/monolith/native/bedrock/src/lib.rs
+index b8f9414..68c5cd2 100644
+--- a/monolith/native/bedrock/src/lib.rs
++++ b/monolith/native/bedrock/src/lib.rs
+@@ -30,6 +30,8 @@ pub mod mem;
+ pub mod onefont;
+ #[cfg(target_os = "linux")]
+ pub mod palwatch;
++pub mod stars;
++pub mod soft;
+ pub mod procinfo;
+ #[cfg(feature = "memprof")]
+ pub mod memprof;
+diff --git a/monolith/native/bedrock/src/lock.rs b/monolith/native/bedrock/src/lock.rs
+index 24a1b24..c5f7bc4 100644
+--- a/monolith/native/bedrock/src/lock.rs
++++ b/monolith/native/bedrock/src/lock.rs
+@@ -186,7 +186,7 @@ impl<B: Backend + 'static> AnvilState<B> {
+         let locked = self.is_locked();
+         // (dead lock surfaces dropped; the keys kept on a living one)
+         self.extras.lock_surfaces.retain(|_, s| s.alive());
+-        if locked {
++        if locked && shown {
+             self.focus_lock();
+         }
+         // (what keeps the screen awake: only living surfaces)
+@@ -224,9 +224,9 @@ impl<B: Backend + 'static> SessionLockHandler for AnvilState<B> {
+         tracing::info!("lock: locking");
+         self.extras.lock_obj = Some(confirmation.ext_session_lock().clone());
+         self.extras.lock = LockState::Pending(confirmation, Instant::now());
+-        // (nothing gets the keys or the pointer until the lock surfaces come)
+-        let keyboard = self.seat.get_keyboard().unwrap();
+-        keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
++        // (nothing gets the keys or the pointer until the lock surfaces come. The window that had the
++        // keys isn't told yet: it would change its look (a terminal goes paler) just before the
++        // lock's first picture, the desktop as it was. The keys themselves stop here: input_handler.rs)
+         let pointer = self.pointer.clone();
+         let at = pointer.current_location();
+         pointer.motion(
+diff --git a/monolith/native/bedrock/src/render.rs b/monolith/native/bedrock/src/render.rs
+index a9861d2..f3e6302 100644
+--- a/monolith/native/bedrock/src/render.rs
++++ b/monolith/native/bedrock/src/render.rs
+@@ -245,6 +245,12 @@ where
+             output_render_elements.extend(ghost_elements(renderer, output, output_geo));
+             output_render_elements.extend(window_elements(renderer, space, output, output_geo, &|e| growing.as_ref() != Some(e) && !(growing.is_some() && e.over_full())));
+         }
++        // (and its stars over the wallpaper)
++        if let (Some(g), Some(sky)) = (space.output_geometry(output), output.user_data().get::<ScreenSky>()) {
++            let scale = output.current_scale().fractional_scale();
++            let all = Rectangle::from_size(g.size.to_physical_precise_round(scale));
++            output_render_elements.extend(sky.0.borrow_mut().wallpaper(renderer, all, scale).into_iter().map(|s| OutputRenderElements::Space(SpaceRenderElements::Element(Wrap::from(WindowRenderElement::Stars(s))))));
++        }
+         let lower = layer_elements(renderer, output, &[Layer::Bottom, Layer::Background]);
+         output_render_elements.extend(lower.into_iter().map(OutputRenderElements::Space));
+         WALL.with(|w| *w.borrow_mut() = None);
+@@ -509,23 +515,35 @@ where
+     use smithay::wayland::compositor::with_states;
+     let (shape, size) = with_states(surface.wl_surface(), |s| {
+         let size = s.data_map.get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()?.lock().unwrap().surface_size()?;
+-        Some((crate::backfx::region(s)?, size))
++        let mine = s.data_map.get::<crate::backfx::PanelGlass>().is_some_and(|p| p.0.lock().unwrap().is_some());
++        let shape = crate::backfx::region(s);
++        // (not wanted any more: it goes softly, in the shape it had)
++        (shape.is_some() || mine).then_some((shape, size))
+     })?;
++    // (kept with the surface; taken out while the wallpaper's own state is looked at)
++    let mut mine = with_states(surface.wl_surface(), |s| {
++        s.data_map.insert_if_missing_threadsafe(crate::backfx::PanelGlass::default);
++        s.data_map.get::<crate::backfx::PanelGlass>().unwrap().0.lock().unwrap().take()
++    })
++    .unwrap_or_default();
++    let shown = mine.step(shape.is_some(), std::time::Instant::now());
++    let shape = match shape {
++        Some(s) => s,
++        None if mine.level <= 0.0 => return None,
++        None => mine.shape.clone(),
++    };
+     // (each edge rounded by itself: boxes side by side stay so at 125 %)
+     let at = loc.to_physical_precise_round::<_, i32>(scale);
+     let px = |v: i32| (v as f64 * scale).round() as i32;
+     let whole = Rectangle::<i32, Logical>::from_size(size);
+     let boxes: Vec<Rectangle<i32, Physical>> = shape.0.iter().filter_map(|r| r.intersection(whole)).map(|r| Rectangle::from_extremities((px(r.loc.x), px(r.loc.y)), (px(r.loc.x + r.size.w), px(r.loc.y + r.size.h)))).filter(|r| !r.is_empty()).collect();
+-    let all = boxes.iter().copied().reduce(|a, b| a.merge(b))?;
++    let Some(all) = boxes.iter().copied().reduce(|a, b| a.merge(b)) else {
++        with_states(surface.wl_surface(), |s| s.data_map.get::<crate::backfx::PanelGlass>().map(|p| *p.0.lock().unwrap() = Some(mine)));
++        return None;
++    };
+     let only: Vec<_> = boxes.into_iter().map(|b| Rectangle::new(b.loc - all.loc, b.size)).collect();
+     // (no window drawn yet: the shader isn't there without this)
+     renderer.round_prepare();
+-    // (kept with the surface; taken out while the wallpaper's own state is looked at)
+-    let mut mine = with_states(surface.wl_surface(), |s| {
+-        s.data_map.insert_if_missing_threadsafe(crate::backfx::PanelGlass::default);
+-        s.data_map.get::<crate::backfx::PanelGlass>().unwrap().0.lock().unwrap().take()
+-    })
+-    .unwrap_or_default();
+     if mine.shape.0 != shape.0 {
+         mine.under.1.increment();
+         mine.shape = shape;
+@@ -534,8 +552,8 @@ where
+         s.data_map.insert_if_missing(crate::behind::Shared::default);
+         s.data_map.get::<crate::behind::Shared>().cloned()
+     });
+-    let real = real.and_then(|s| crate::behind::glass(renderer, &s, &mine.under.0, true, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0));
+-    let glass = if real.is_some() { None } else { crate::shell::element::glass_under::<R>(renderer, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, 1.0, &mut mine.under) };
++    let real = real.and_then(|s| crate::behind::glass(renderer, &s, &mine.under.0, true, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, shown));
++    let glass = if real.is_some() { None } else { crate::shell::element::glass_under::<R>(renderer, Rectangle::new(all.loc + at, all.size), 0.0, blur * scale as f32, shown, &mut mine.under) };
+     with_states(surface.wl_surface(), |s| {
+         if let Some(p) = s.data_map.get::<crate::backfx::PanelGlass>() {
+             *p.0.lock().unwrap() = Some(mine);
+@@ -559,6 +577,10 @@ pub struct Wall {
+     pub rect: smithay::utils::Rectangle<i32, smithay::utils::Physical>,
+ }
+ 
++/// a screen's own part of Nebula Shell's effects: the wallpaper's sky
++#[derive(Default)]
++pub struct ScreenSky(pub std::cell::RefCell<crate::stars::Sky>);
++
+ fn wallpaper(output: &Output) -> Option<Wall> {
+     let scale = output.current_scale().fractional_scale();
+     let map = layer_map_for_output(output);
+diff --git a/monolith/native/bedrock/src/round.rs b/monolith/native/bedrock/src/round.rs
+index d249942..6251752 100644
+--- a/monolith/native/bedrock/src/round.rs
++++ b/monolith/native/bedrock/src/round.rs
+@@ -10,7 +10,7 @@ use smithay::{
+         drm::DrmDeviceFd,
+         renderer::{
+             element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
+-            gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType},
++            gles::{GlesTexture, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType},
+             multigpu::{gbm::GbmGlesBackend, Error as MultiError, MultiFrame, MultiRenderer},
+             utils::{CommitCounter, DamageSet, OpaqueRegions},
+             Renderer,
+@@ -287,9 +287,29 @@ pub(crate) fn glass_gles(f: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) ->
+     true
+ }
+ 
++pub(crate) fn soft_gles(f: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: Vec<Uniform<'static>>) -> Result<(), GlesError> {
++    if !glass_gles(f, u) {
++        return Ok(());
++    }
++    let r = f.render_texture_from_to(tex, src, dst, damage, &[], smithay::utils::Transform::Normal, alpha, None, &[]);
++    f.clear_tex_program_override();
++    r
++}
++
++/// the GPU a renderer draws with (looked up once per GL context)
++fn gpu(r: &mut GlesRenderer) -> Option<smithay::backend::drm::DrmNode> {
++    struct Node(Option<smithay::backend::drm::DrmNode>);
++    let c = r.egl_context();
++    if c.user_data().get::<Node>().is_none() {
++        let n = smithay::backend::egl::EGLDevice::device_for_display(c.display()).ok().and_then(|d| d.try_get_render_node().ok().flatten());
++        c.user_data().insert_if_missing(|| Node(n));
++    }
++    c.user_data().get::<Node>().and_then(|n| n.0)
++}
++
+ /// a row of a texture read back (RGBA bytes, the texture's alpha or none): started, then read
+ /// a frame or more later, when the GPU has long finished it (no wait)
+-fn sample_start_gles(r: &mut GlesRenderer, tex: &smithay::backend::renderer::gles::GlesTexture, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
++fn sample_start_gles(r: &mut GlesRenderer, tex: &GlesTexture, region: Rectangle<i32, BufferCoords>) -> Option<Box<dyn std::any::Any>> {
+     use smithay::backend::renderer::{ExportMem, Texture};
+     let alpha = tex.format().is_none_or(smithay::backend::allocator::format::has_alpha);
+     let m = r.copy_texture(tex, region, smithay::backend::allocator::Fourcc::Abgr8888).ok()?;
+@@ -323,6 +343,15 @@ pub trait RoundRenderer: Renderer {
+     /// the next textures drawn blurred (the title bar's glass; round_off after)
+     fn glass_on(frame: &mut Self::Frame<'_, '_>, u: Vec<Uniform<'static>>) -> bool;
+     /// behind.rs: the textures for what's behind a window (false: not on this GPU)
++    /// soft.rs: the wallpaper's picture blurred, kept from one frame to the next (None: not this way)
++    fn wall_soft(&mut self, tex: &Self::TextureId, wall: smithay::reexports::wayland_server::backend::ObjectId, commit: usize, blur: f32) -> Option<GlesTexture>;
++    /// ... and a part of it drawn, through the glass's shader
++    fn soft_draw(frame: &mut Self::Frame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: Vec<Uniform<'static>>) -> Result<(), Self::Error>;
++    /// stars.rs: a window's clouds, in a small picture
++    fn mist(&mut self, m: &mut crate::stars::Mist, size: Size<f64, smithay::utils::Logical>, t: f32, strength: f32, seed: f32) -> Option<GlesTexture>;
++    /// stars.rs: the shader made ready, and the stars drawn
++    fn stars_prepare(&mut self);
++    fn stars_draw(frame: &mut Self::Frame<'_, '_>, s: &crate::stars::Stars, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), Self::Error>;
+     fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool;
+     fn behind_draw(frame: &mut Self::Frame<'_, '_>, g: &crate::behind::Glass, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), Self::Error>;
+     /// a part of a texture read back to memory: started now, read with sample_read later
+@@ -350,6 +379,21 @@ impl RoundRenderer for GlesRenderer {
+     fn glass_on(frame: &mut GlesFrame<'_, '_>, u: Vec<Uniform<'static>>) -> bool {
+         glass_gles(frame, u)
+     }
++    fn wall_soft(&mut self, tex: &GlesTexture, wall: smithay::reexports::wayland_server::backend::ObjectId, commit: usize, blur: f32) -> Option<GlesTexture> {
++        crate::soft::wallpaper(self, tex, wall, commit, blur)
++    }
++    fn soft_draw(frame: &mut GlesFrame<'_, '_>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: Vec<Uniform<'static>>) -> Result<(), GlesError> {
++        soft_gles(frame, tex, src, dst, damage, alpha, u)
++    }
++    fn mist(&mut self, m: &mut crate::stars::Mist, size: Size<f64, smithay::utils::Logical>, t: f32, strength: f32, seed: f32) -> Option<GlesTexture> {
++        crate::stars::mist_gles(self, m, size, t, strength, seed)
++    }
++    fn stars_prepare(&mut self) {
++        crate::stars::prepare_gles(self);
++    }
++    fn stars_draw(frame: &mut GlesFrame<'_, '_>, s: &crate::stars::Stars, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
++        crate::stars::draw_gles(frame, s, src, dst, damage)
++    }
+     fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool {
+         crate::behind::prepare_gles(self, state, size, blur)
+     }
+@@ -385,6 +429,23 @@ impl<'render, 'target> RoundRenderer for MultiRenderer<'render, 'target, Gbm, Gb
+     fn glass_on(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, u: Vec<Uniform<'static>>) -> bool {
+         glass_gles(frame.as_mut(), u)
+     }
++    fn wall_soft(&mut self, tex: &Self::TextureId, wall: smithay::reexports::wayland_server::backend::ObjectId, commit: usize, blur: f32) -> Option<GlesTexture> {
++        let node = gpu(self.as_mut())?;
++        let tex = tex.get::<Gbm>(&node)?;
++        crate::soft::wallpaper(self.as_mut(), &tex, wall, commit, blur)
++    }
++    fn soft_draw(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, tex: &GlesTexture, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], alpha: f32, u: Vec<Uniform<'static>>) -> Result<(), MultiError<Gbm, Gbm>> {
++        soft_gles(frame.as_mut(), tex, src, dst, damage, alpha, u).map_err(MultiError::Render)
++    }
++    fn mist(&mut self, m: &mut crate::stars::Mist, size: Size<f64, smithay::utils::Logical>, t: f32, strength: f32, seed: f32) -> Option<GlesTexture> {
++        crate::stars::mist_gles(self.as_mut(), m, size, t, strength, seed)
++    }
++    fn stars_prepare(&mut self) {
++        crate::stars::prepare_gles(self.as_mut());
++    }
++    fn stars_draw(frame: &mut MultiFrame<'render, 'target, '_, '_, Gbm, Gbm>, s: &crate::stars::Stars, src: Rectangle<f64, BufferCoords>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), MultiError<Gbm, Gbm>> {
++        crate::stars::draw_gles(frame.as_mut(), s, src, dst, damage).map_err(MultiError::Render)
++    }
+     fn behind_prepare(&mut self, state: &crate::behind::Shared, size: Size<i32, Physical>, blur: f32) -> bool {
+         crate::behind::prepare_gles(self.as_mut(), state, size, blur)
+     }
+@@ -411,6 +472,8 @@ pub struct Glass<T> {
+     pub id: Id,
+     pub commit: CommitCounter,
+     pub tex: T,
++    /// all of it blurred already (soft.rs; None: blurred as it's drawn)
++    pub soft: Option<GlesTexture>,
+     pub tex_size: Size<i32, BufferCoords>,
+     /// the part of the wallpaper's picture under the bar
+     pub src: Rectangle<f64, BufferCoords>,
+@@ -483,15 +546,29 @@ where
+         }
+         let (dst, damage) = (whole, &boxes[..]);
+         let k = dst.size.w as f32 / self.geo.size.w.max(1) as f32;
++        let ready = self.soft.as_ref().filter(|_| self.samples > 1.0);
++        // (blurred already: the same part of the small picture, and a few looks close by, a little
++        // different each pixel: no bands, no squares)
++        let (tex_size, src, samples, blur) = match ready {
++            Some(s) => {
++                let ts = smithay::backend::renderer::Texture::size(s);
++                let (x, y) = (ts.w as f64 / self.tex_size.w.max(1) as f64, ts.h as f64 / self.tex_size.h.max(1) as f64);
++                (ts, Rectangle::new((src.loc.x * x, src.loc.y * y).into(), (src.size.w * x, src.size.h * y).into()), 4.0, 1.2)
++            }
++            None => (self.tex_size, src, self.samples, self.blur),
++        };
+         let u = vec![
+-            Uniform::new("tex_size", (self.tex_size.w as f32, self.tex_size.h as f32)),
++            Uniform::new("tex_size", (tex_size.w as f32, tex_size.h as f32)),
+             Uniform::new("src", (src.loc.x as f32, src.loc.y as f32, src.size.w as f32, src.size.h as f32)),
+             Uniform::new("dst_size", (dst.size.w as f32, dst.size.h as f32)),
+             Uniform::new("radius", (self.radius * k).min(dst.size.h as f32 / 2.0)),
+             Uniform::new("bottom", (self.bottom * k).min(dst.size.h as f32 / 2.0)),
+-            Uniform::new("samples", self.samples),
+-            Uniform::new("blur", self.blur),
++            Uniform::new("samples", samples),
++            Uniform::new("blur", blur),
+         ];
++        if let Some(s) = ready {
++            return R::soft_draw(frame, s, src, dst, damage, self.alpha, u);
++        }
+         if !R::glass_on(frame, u) {
+             return Ok(());
+         }
+diff --git a/monolith/native/bedrock/src/shell/element.rs b/monolith/native/bedrock/src/shell/element.rs
+index 9e2a623..9eaf564 100644
+--- a/monolith/native/bedrock/src/shell/element.rs
++++ b/monolith/native/bedrock/src/shell/element.rs
+@@ -490,7 +490,8 @@ where
+         mine.1.increment();
+         mine.2 = Some(key);
+     }
+-    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, tex_size: ts, src, geo: bar, wall: wr, radius, bottom: 0.0, only: None, samples: 48.0, blur: blur * fx as f32, alpha })
++    let soft = renderer.wall_soft(&tex, smithay::reexports::wayland_server::Resource::id(&wall.surface), key.0, blur * fx as f32);
++    Some(crate::round::Glass { id: mine.0.clone(), commit: mine.1, tex, soft, tex_size: ts, src, geo: bar, wall: wr, radius, bottom: 0.0, only: None, samples: 48.0, blur: blur * fx as f32, alpha })
+ }
+ 
+ /// the colour most of a row of a window's picture is (RGBA bytes as read, premultiplied):
+@@ -581,6 +582,7 @@ render_elements!(
+     Ghost=crate::round::Rounded<crate::ghost::GhostElement<R>>,
+     Title=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<R>,
+     Behind=crate::behind::Glass,
++    Stars=crate::stars::Stars,
+     Glass=crate::round::Glass<<R as smithay::backend::renderer::RendererSuper>::TextureId>,
+ );
+ 
+@@ -594,6 +596,7 @@ impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
+             Self::Title(_) => f.write_str("Title"),
+             Self::Glass(_) => f.write_str("Glass"),
+             Self::Behind(_) => f.write_str("Behind"),
++            Self::Stars(_) => f.write_str("Stars"),
+             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
+         }
+     }
+@@ -668,6 +671,19 @@ where
+         // window faded over it, but even where an app is made of several surfaces on each other,
+         // and the windows behind don't show)
+         let (through, veil_blur) = self.decoration_state().veil;
++        let sky_over = self.decoration_state().sky_over;
++        // (the stars: laid over it on its dark parts alone, so its light text stays in front)
++        let place = crate::stars::Place { geo: clip, radius: rad, scale: scale.x, alpha: alpha * sky_over, over: true };
++        if (veil_blur > 0.0 || self.decoration_state().border.0 > 0) && !geo.is_empty() {
++            let mut st = self.decoration_state();
++            let border = st.border.0 as f64;
++            if let Some(s) = st.sky.orbit(renderer, crate::wm::win_id(self), crate::stars::Place { alpha, over: false, ..place }, border) {
++                v.push(C::from(WindowRenderElement::Stars(s)));
++            }
++        }
++        if sky_over > 0.0 && veil_blur > 0.0 && !geo.is_empty() {
++            v.extend(self.decoration_state().sky.window(renderer, place).into_iter().map(|s| C::from(WindowRenderElement::Stars(s))));
++        }
+         if through > 0.0 && veil_blur > 0.0 && !geo.is_empty() {
+             let mut st = self.decoration_state();
+             if let Some(g) = crate::behind::glass(renderer, &st.behind.0, &st.veil_over.0, false, clip, rad, veil_blur * scale.x as f32, alpha * through) {
+@@ -753,6 +769,10 @@ where
+         // (and behind it, for the parts the app leaves see-through itself)
+         if veil_blur > 0.0 && !geo.is_empty() {
+             let mut st = self.decoration_state();
++            // (a solid window: seen only where the app leaves itself see-through)
++            if sky_over <= 0.0 {
++                v.extend(st.sky.window(renderer, crate::stars::Place { alpha, over: false, ..place }).into_iter().map(|s| C::from(WindowRenderElement::Stars(s))));
++            }
+             if let Some(g) = crate::behind::glass(renderer, &st.behind.0, &st.veil_behind.0, true, clip, rad, veil_blur * scale.x as f32, alpha) {
+                 v.push(C::from(WindowRenderElement::Behind(g)));
+             } else if let Some(mut g) = glass_under::<R>(renderer, clip, rad, veil_blur * scale.x as f32, alpha, &mut st.veil_behind) {
+diff --git a/monolith/native/bedrock/src/shell/ssd.rs b/monolith/native/bedrock/src/shell/ssd.rs
+index f3f701e..b1092dc 100644
+--- a/monolith/native/bedrock/src/shell/ssd.rs
++++ b/monolith/native/bedrock/src/shell/ssd.rs
+@@ -23,6 +23,10 @@ pub struct Fx {
+ pub struct WindowState {
+     pub is_ssd: bool,
+     pub header_bar: HeaderBar,
++    /// the shooting stars in its background (stars.rs)
++    pub sky: crate::stars::Sky,
++    /// how strong they are laid over it (0: only behind it, seen where the app lets them through)
++    pub sky_over: f32,
+     /// Bedrock's border round it: how wide and its colour (0: none), and its four sides
+     pub border: (i32, [f32; 4]),
+     pub edges: [SolidColorBuffer; 4],
+@@ -375,6 +379,8 @@ impl WindowElement {
+         self.user_data().insert_if_missing(|| {
+             RefCell::new(WindowState {
+                 is_ssd: false,
++                sky: Default::default(),
++                sky_over: 0.0,
+                 border: (0, [0.0; 4]),
+                 edges: Default::default(),
+                 radius: 0.0,
+@@ -477,8 +483,10 @@ impl WindowElement {
+     }
+ 
+     /// the blurred wallpaper seen through it (wm.rs: `[look] opacity`): how much, how far blurred
+-    pub fn set_veil(&self, through: f32, blur: f32) {
+-        self.decoration_state().veil = (through.clamp(0.0, 0.9), blur.clamp(0.0, 200.0));
++    pub fn set_veil(&self, through: f32, blur: f32, sky_over: f32) {
++        let mut st = self.decoration_state();
++        st.veil = (through.clamp(0.0, 0.9), blur.clamp(0.0, 200.0));
++        st.sky_over = sky_over;
+     }
+ }
+ 
+diff --git a/monolith/native/bedrock/src/soft.rs b/monolith/native/bedrock/src/soft.rs
+new file mode 100644
+index 0000000..f814dae
+--- /dev/null
++++ b/monolith/native/bedrock/src/soft.rs
+@@ -0,0 +1,86 @@
++//! The wallpaper blurred once, and kept: what's seen through windows, title bars and panels
++//! (`glass_under`) is a part of this. It was blurred anew wherever something was drawn over it,
++//! each pixel from 16 to 48 round it, so a panel over a big screen cost integrated graphics more
++//! than a frame each time anything in it moved, and the pointer stuttered with it.
++//!
++//! One picture for each wallpaper surface and strength, made again when the wallpaper changes
++//! (a video's: each of its frames, still a small part of what it cost).
++
++use std::{cell::RefCell, time::{Duration, Instant}};
++
++use smithay::{
++    backend::{
++        allocator::Fourcc,
++        renderer::{
++            gles::{ffi, Capability, GlesRenderer, GlesTexture},
++            Offscreen, Texture,
++        },
++    },
++    reexports::wayland_server::backend::ObjectId,
++    utils::{Buffer, Size},
++};
++
++struct Kept {
++    wall: ObjectId,
++    blur: u32,
++    commit: usize,
++    size: Size<i32, Buffer>,
++    /// each half the size of the one before; the last one is blurred, through `aside`
++    steps: Vec<GlesTexture>,
++    aside: GlesTexture,
++    used: Instant,
++}
++struct Walls(RefCell<Vec<Kept>>);
++
++/// this many at most (a strength being dragged about makes one after another)
++const MOST: usize = 12;
++
++/// `tex` (the picture of the wallpaper surface `wall`, at its `commit`) blurred `blur` of its
++/// pixels; None: this GPU can't, or not this picture (blurred as it's drawn then)
++pub fn wallpaper(r: &mut GlesRenderer, tex: &GlesTexture, wall: ObjectId, commit: usize, blur: f32) -> Option<GlesTexture> {
++    let size = tex.size();
++    if blur <= 0.5 || size.w < 2 || size.h < 2 || tex.is_y_inverted() || !r.capabilities().contains(&Capability::Blit) {
++        return None;
++    }
++    if r.egl_context().user_data().get::<Walls>().is_none() {
++        r.egl_context().user_data().insert_if_missing(|| Walls(RefCell::new(Vec::new())));
++    }
++    let now = Instant::now();
++    let old = {
++        let walls = r.egl_context().user_data().get::<Walls>()?;
++        let mut v = walls.0.borrow_mut();
++        match v.iter().position(|k| k.wall == wall && k.blur == blur.to_bits()) {
++            Some(i) if v[i].commit == commit && v[i].size == size => {
++                v[i].used = now;
++                return v[i].steps.last().cloned();
++            }
++            Some(i) => Some(v.swap_remove(i)),
++            None => {
++                v.retain(|k| now.duration_since(k.used) < Duration::from_secs(10));
++                if v.len() >= MOST {
++                    if let Some(i) = (0..v.len()).min_by_key(|i| v[*i].used) {
++                        v.swap_remove(i);
++                    }
++                }
++                None
++            }
++        }
++    };
++    let (steps, aside) = match old.filter(|k| k.size == size) {
++        Some(k) => (k.steps, k.aside),
++        None => {
++            let n = crate::behind::halvings(blur);
++            let mut make = |k: u32| {
++                let s: Size<i32, Buffer> = (((size.w + (1 << k) - 1) >> k).max(1), ((size.h + (1 << k) - 1) >> k).max(1)).into();
++                r.create_buffer(Fourcc::Abgr8888, s).inspect_err(|e| tracing::warn!("the wallpaper's blur: no texture: {e}")).ok()
++            };
++            ((n.min(1)..=n).map(&mut make).collect::<Option<Vec<_>>>()?, make(n)?)
++        }
++    };
++    if !crate::behind::soften(r, tex, &steps, &aside, blur) {
++        return None;
++    }
++    let made = steps.last().cloned();
++    r.egl_context().user_data().get::<Walls>()?.0.borrow_mut().push(Kept { wall, blur: blur.to_bits(), commit, size, steps, aside, used: now });
++    made
++}
+diff --git a/monolith/native/bedrock/src/stars.rs b/monolith/native/bedrock/src/stars.rs
+new file mode 100644
+index 0000000..8745ae9
+--- /dev/null
++++ b/monolith/native/bedrock/src/stars.rs
+@@ -0,0 +1,822 @@
++//! Nebula Shell's effects. In the background of windows, over the blurred glass behind a window and
++//! under what the window itself draws: shooting stars, twinkling dust and
++//! drifting clouds. A comet going round the focused window's border, and stars and
++//! dust over the wallpaper. Through a nearly solid background they'd hardly show, so
++//! where windows are see-through (`[look] opacity`) they're laid over the window instead, blended so
++//! that they light its dark parts only: light text stays in front of them.
++//!
++//! Set in ~/.config/nebula-shell/visuals.json (the Nebula Shell app), followed live; no file: none.
++//! Where a thing is follows from the time alone (each window its own sky), and only the spots
++//! that changed are drawn again, not the window. Dust and clouds go a few steps a second.
++
++use std::cell::{Cell, RefCell};
++use std::collections::VecDeque;
++use std::rc::Rc;
++use std::time::{Instant, SystemTime};
++
++use smithay::{
++    backend::allocator::Fourcc,
++    backend::renderer::{
++        element::{Element, Id, RenderElement},
++        gles::{ffi, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, UniformName, UniformType},
++        utils::{CommitCounter, DamageSet},
++        Color32F, Offscreen, Texture,
++    },
++    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size},
++};
++
++use crate::round::RoundRenderer;
++
++/// at most this many shooting stars at once in a window
++const LANES: usize = 4;
++/// how far a glow goes (logical px)
++const GLOW: f64 = 14.0;
++/// ... and the glow of the comet round a border
++const HALO: f64 = 24.0;
++/// changes remembered, so a screen that skipped some still knows what to draw
++const KEPT: usize = 16;
++/// dust and clouds: steps a second
++const STEPS: f64 = 8.0;
++/// shooting stars
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Set {
++    /// stars a minute in each window
++    pub amount: f64,
++    /// logical px a second
++    pub speed: f64,
++    /// the trail, logical px
++    pub length: f64,
++    pub brightness: f32,
++    pub wallpaper: bool,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct DustSet { amount: f64, brightness: f32, wallpaper: bool }
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct CloudSet { strength: f32, speed: f64 }
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct OrbitSet { speed: f64, length: f64, brightness: f32 }
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++struct All {
++    stars: Option<Set>,
++    dust: Option<DustSet>,
++    clouds: Option<CloudSet>,
++    orbit: Option<OrbitSet>,
++}
++
++thread_local! {
++    static SET: Cell<All> = const { Cell::new(All { stars: None, dust: None, clouds: None, orbit: None }) };
++    static COLOR: Cell<[f32; 3]> = const { Cell::new([1.0; 3]) };
++    static SEEN: RefCell<[Option<SystemTime>; 2]> = const { RefCell::new([None; 2]) };
++    static FOCUS: Cell<Option<u64>> = const { Cell::new(None) };
++    static STEP: Cell<i64> = const { Cell::new(0) };
++}
++
++fn path() -> Option<std::path::PathBuf> {
++    // (beside Monolith's own settings: ~/.config)
++    Some(crate::config::monolith_settings()?.parent()?.parent()?.join("nebula-shell/visuals.json"))
++}
++
++fn parse(text: &str) -> All {
++    let Ok(j) = serde_json::from_str::<serde_json::Value>(text) else { return All::default() };
++    if j["effects"]["on"].as_bool() == Some(false) {
++        return All::default();
++    }
++    let on = |part: &str| (j[part]["on"].as_bool() == Some(true)).then(|| j[part].clone());
++    let n = |s: &serde_json::Value, k: &str, d: f64, lo: f64, hi: f64| s[k].as_f64().filter(|v| v.is_finite()).unwrap_or(d).clamp(lo, hi);
++    let yes = |s: &serde_json::Value, k: &str| s[k].as_bool() == Some(true);
++    All {
++        stars: on("stars").map(|s| Set { amount: n(&s, "amount", 12.0, 1.0, 60.0), speed: n(&s, "speed", 750.0, 100.0, 3000.0), length: n(&s, "length", 180.0, 20.0, 600.0), brightness: n(&s, "brightness", 0.8, 0.05, 1.0) as f32, wallpaper: yes(&s, "wallpaper") }),
++        dust: on("dust").map(|s| DustSet { amount: n(&s, "amount", 0.5, 0.02, 1.0), brightness: n(&s, "brightness", 0.6, 0.05, 1.0) as f32, wallpaper: yes(&s, "wallpaper") }),
++        clouds: on("clouds").map(|s| CloudSet { strength: n(&s, "strength", 0.4, 0.02, 1.0) as f32, speed: n(&s, "speed", 1.0, 0.1, 5.0) }),
++        orbit: on("orbit").map(|s| OrbitSet { speed: n(&s, "speed", 500.0, 50.0, 3000.0), length: n(&s, "length", 260.0, 40.0, 1000.0), brightness: n(&s, "brightness", 0.9, 0.05, 1.0) as f32 }),
++    }
++}
++
++/// the settings read again; true: they changed
++pub fn load() -> bool {
++    let now = path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default();
++    recolor();
++    SET.with(|s| s.replace(now) != now)
++}
++
++/// the theme's accent, as bright as it goes (a light theme's is dark)
++pub fn recolor() {
++    if let Some((c, _)) = crate::config::theme_borders() {
++        let top = c[0].max(c[1]).max(c[2]).max(0.05);
++        COLOR.with(|k| k.set([c[0] / top, c[1] / top, c[2] / top]));
++    }
++}
++
++/// the main loop's word, each time round: the window with the keys. True: dust or
++/// clouds are due their next step
++pub fn tick(focus: Option<u64>) -> bool {
++    FOCUS.with(|f| f.set(focus));
++    let (now, set) = (clock(), SET.with(|s| s.get()));
++    let step = (now * STEPS) as i64;
++    STEP.with(|s| s.replace(step) != step) && (set.dust.is_some() || set.clouds.is_some())
++}
++
++/// whether dust is over the wallpaper
++pub fn dusty_wallpaper() -> bool {
++    SET.with(|s| s.get()).dust.is_some_and(|d| d.wallpaper)
++}
++
++/// whether this file or Monolith's settings were written since the last ask
++pub fn touched() -> bool {
++    let at = |p: Option<std::path::PathBuf>| p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
++    let now = [at(path()), at(crate::config::monolith_settings())];
++    SEEN.with(|s| std::mem::replace(&mut *s.borrow_mut(), now) != now)
++}
++
++pub fn clock() -> f64 {
++    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++    START.get_or_init(Instant::now).elapsed().as_secs_f64()
++}
++
++/// 0..1, always the same for the same numbers
++fn dice(seed: u64, lane: u64, slot: i64, what: u64) -> f64 {
++    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ lane.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ (slot as u64).wrapping_mul(0x1656_67B1_9E37_79F9) ^ what.wrapping_mul(0x27D4_EB2F_1656_67C5);
++    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
++    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
++    ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct Star {
++    tail: Point<f64, Logical>,
++    head: Point<f64, Logical>,
++    light: f32,
++}
++
++/// the stars in a window of `size` at `t`
++fn sky(set: &Set, seed: u64, size: Size<f64, Logical>, t: f64) -> Vec<Star> {
++    let mut v = Vec::new();
++    if size.w < 40.0 || size.h < 40.0 {
++        return v;
++    }
++    // (each lane one star a period, somewhere in it)
++    let period = LANES as f64 * 60.0 / set.amount;
++    for lane in 0..LANES as u64 {
++        let at = t / period + dice(seed, lane, 0, 9);
++        let slot = at.floor() as i64;
++        let d = |what| dice(seed, lane, slot, what);
++        let way = (0.45 + 0.4 * d(1)) * size.w.min(size.h * 1.6).clamp(120.0, 1100.0);
++        let speed = set.speed * (0.8 + 0.45 * d(2));
++        let long = set.length * (0.7 + 0.6 * d(3));
++        let lasts = (way + long) / speed;
++        let age = (at - at.floor()) * period - d(4) * (period - lasts).max(0.0);
++        if !(0.0..lasts).contains(&age) {
++            continue;
++        }
++        // (all of them down to the left, a little apart)
++        let angle = (24.0 + 14.0 * d(5)).to_radians();
++        let dir = (-angle.cos(), angle.sin());
++        let mid = (size.w * (0.12 + 0.76 * d(6)), size.h * (0.08 + 0.7 * d(7)));
++        let on = |s: f64| Point::from((mid.0 + dir.0 * (s - way / 2.0), mid.1 + dir.1 * (s - way / 2.0)));
++        let gone = age * speed;
++        let k = age / lasts;
++        let light = (k / 0.12).min(1.0) * ((1.0 - k) / 0.35).min(1.0) * (0.65 + 0.35 * d(8));
++        v.push(Star { tail: on((gone - long).max(0.0)), head: on(gone.min(way)), light: light as f32 });
++    }
++    v
++}
++
++type Boxes = Vec<Rectangle<i32, Physical>>;
++
++/// one thing drawn, from one frame to the next: what changed in the last few
++#[derive(Debug)]
++struct Track {
++    id: Id,
++    commit: CommitCounter,
++    was: Rc<RefCell<VecDeque<(CommitCounter, Boxes)>>>,
++    last: Boxes,
++    key: Option<i64>,
++}
++
++impl Default for Track {
++    fn default() -> Self {
++        Track { id: Id::new(), commit: Default::default(), was: Default::default(), last: Vec::new(), key: None }
++    }
++}
++
++impl Track {
++    /// it's in these boxes now. `key` as last time: nothing moved. `changed`: only these did (none:
++    /// where it was and where it is)
++    fn step(&mut self, key: i64, boxes: Boxes, changed: Option<Boxes>) {
++        if self.key == Some(key) && self.last == boxes {
++            return;
++        }
++        let first = self.key.is_none();
++        self.key = Some(key);
++        let changed = match changed.filter(|_| !first && self.last == boxes) {
++            Some(c) => c,
++            None => self.last.iter().chain(&boxes).copied().collect(),
++        };
++        self.last = boxes;
++        if changed.is_empty() && !first {
++            return;
++        }
++        self.commit.increment();
++        let mut was = self.was.borrow_mut();
++        was.push_back((self.commit, changed));
++        while was.len() > KEPT {
++            was.pop_front();
++        }
++    }
++}
++
++/// a speck of dust: where, how big, how bright, how it twinkles
++type Speck = (Rectangle<i32, Physical>, f64, f64, f64);
++
++/// one window's sky (or the wallpaper's)
++#[derive(Debug)]
++pub struct Sky {
++    seed: u64,
++    stars: Track,
++    dust: Track,
++    clouds: Track,
++    mist: Mist,
++    orbit: Track,
++    specks: (Size<i32, Physical>, u64, Vec<Speck>, Vec<u8>),
++}
++
++impl Default for Sky {
++    fn default() -> Self {
++        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++        let seed = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) ^ ((std::process::id() as u64) << 20);
++        Sky { seed, stars: Track::default(), dust: Track::default(), clouds: Track::default(), mist: Mist::default(), orbit: Track::default(), specks: Default::default() }
++    }
++}
++
++/// a window's box on the screen, and how it's drawn
++#[derive(Debug, Clone, Copy)]
++pub struct Place {
++    pub geo: Rectangle<i32, Physical>,
++    pub radius: f32,
++    pub scale: f64,
++    pub alpha: f32,
++    /// drawn over the window, lighting its dark parts alone
++    pub over: bool,
++}
++
++impl Sky {
++    /// whether something flies in it now (a window of `size`)
++    pub fn moving(&self, size: Size<i32, Logical>, id: u64) -> bool {
++        let set = SET.with(|s| s.get());
++        let now = clock();
++        (set.orbit.is_some() && FOCUS.with(|f| f.get()) == Some(id))
++            || set.stars.is_some_and(|s| !sky(&s, self.seed, size.to_f64(), now).is_empty())
++    }
++    /// the same for the wallpaper's (its dust apart: that's in steps)
++    pub fn moving_wallpaper(&self, size: Size<i32, Logical>) -> bool {
++        SET.with(|s| s.get()).stars.is_some_and(|s| s.wallpaper && !sky(&s, self.seed, size.to_f64(), clock()).is_empty())
++    }
++
++    fn put(track: &Track, at: Place, kind: Kind) -> Stars {
++        Stars { id: track.id.clone(), commit: track.commit, at, kind, boxes: track.last.clone(), was: track.was.clone() }
++    }
++
++    /// all that's in a window's background now, the front one first
++    pub fn window<R: RoundRenderer>(&mut self, r: &mut R, at: Place) -> Vec<Stars> {
++        let set = SET.with(|s| s.get());
++        self.draw(r, at, set)
++    }
++
++    /// what's over the wallpaper
++    pub fn wallpaper<R: RoundRenderer>(&mut self, r: &mut R, geo: Rectangle<i32, Physical>, scale: f64) -> Vec<Stars> {
++        let set = SET.with(|s| s.get());
++        let set = All { stars: set.stars.filter(|s| s.wallpaper), dust: set.dust.filter(|s| s.wallpaper), ..Default::default() };
++        self.draw(r, Place { geo, radius: 0.0, scale, alpha: 1.0, over: true }, set)
++    }
++
++    fn draw<R: RoundRenderer>(&mut self, r: &mut R, at: Place, set: All) -> Vec<Stars> {
++        let mut v = Vec::new();
++        if at.geo.is_empty() || set == (All { orbit: set.orbit, ..Default::default() }) {
++            return v;
++        }
++        r.stars_prepare();
++        let now = clock();
++        let all = Rectangle::from_size(at.geo.size);
++        let scale = at.scale;
++        if let Some(set) = set.stars {
++            let stars = sky(&set, self.seed, at.geo.size.to_f64().to_logical(scale), now);
++            let boxes: Boxes = stars.iter().flat_map(|s| boxes(s, scale)).filter_map(|b| b.intersection(all)).collect();
++            self.stars.step(if boxes.is_empty() { 0 } else { (now * 1e4) as i64 }, boxes, None);
++            let shapes = stars.iter().map(|s| ([s.tail.x, s.tail.y, s.head.x, s.head.y].map(|v| (v * scale) as f32), s.light * set.brightness)).collect();
++            v.push(Self::put(&self.stars, at, Kind::Stars(shapes)));
++        }
++        if let Some(set) = set.dust {
++            let want = set.amount.to_bits() ^ scale.to_bits();
++            if self.specks.0 != at.geo.size || self.specks.1 != want {
++                let s = specks(self.seed, at.geo.size, scale, set.amount, at.radius as f64);
++                self.specks = (at.geo.size, want, s, Vec::new());
++            }
++            let step = (now * STEPS) as i64;
++            let t = step as f64 / STEPS;
++            let levels: Vec<u8> = self.specks.2.iter().map(|(_, b, speed, phase)| (b * (0.5 + 0.5 * (t * speed + phase).sin()) * 4.99) as u8).collect();
++            let changed = (self.specks.3.len() == levels.len()).then(|| self.specks.2.iter().zip(self.specks.3.iter().zip(&levels)).filter(|(_, (a, b))| a != b).map(|(s, _)| s.0).collect());
++            self.specks.3 = levels;
++            self.dust.step(step, self.specks.2.iter().map(|s| s.0).collect(), changed);
++            v.push(Self::put(&self.dust, at, Kind::Dust(self.specks.3.clone(), set.brightness)));
++        }
++        if let Some(set) = set.clouds {
++            let step = (now * STEPS) as i64;
++            self.clouds.step(step, vec![all], None);
++            let tex = r.mist(&mut self.mist, at.geo.size.to_f64().to_logical(scale), (step as f64 / STEPS * set.speed) as f32, set.strength, (self.seed % 89) as f32);
++            v.extend(tex.map(|t| Self::put(&self.clouds, at, Kind::Clouds(t))));
++        }
++        v
++    }
++
++    /// the comet round the border of the window with the keys (`at`: the window's box)
++    pub fn orbit<R: RoundRenderer>(&mut self, r: &mut R, id: u64, at: Place, border: f64) -> Option<Stars> {
++        let set = SET.with(|s| s.get()).orbit?;
++        if FOCUS.with(|f| f.get()) != Some(id) || at.geo.is_empty() {
++            return None;
++        }
++        r.stars_prepare();
++        // (along the middle of the border; the glow goes past it on both sides)
++        let pad = ((border + HALO) * at.scale).ceil();
++        let inset = pad - border * at.scale / 2.0;
++        let p = pad as i32;
++        let geo = Rectangle::new(at.geo.loc - Point::from((p, p)), at.geo.size + Size::from((2 * p, 2 * p)));
++        let (w, h) = (geo.size.w as f64 - 2.0 * inset, geo.size.h as f64 - 2.0 * inset);
++        let round = 2.0 * (w + h);
++        let step = (clock() * 72.0) as i64;
++        let head = (step as f64 / 72.0 * set.speed * at.scale) % round;
++        let long = (set.length * at.scale).min(round * 0.6);
++        let on = |s: f64| {
++            let s = s.rem_euclid(round);
++            let (x, y) = if s < w { (s, 0.0) } else if s < w + h { (w, s - w) } else if s < 2.0 * w + h { (2.0 * w + h - s, h) } else { (0.0, round - s) };
++            (x + inset, y + inset)
++        };
++        let g = HALO * at.scale;
++        let n = (long / 40.0).ceil().max(1.0);
++        let all = Rectangle::from_size(geo.size);
++        // (round a corner the border cuts it: the box that much bigger there)
++        let cut = at.radius as f64 * 0.3;
++        let boxes = (0..n as i32)
++            .filter_map(|i| {
++                let (a, b) = (on(head - long * i as f64 / n), on(head - long * (i + 1) as f64 / n));
++                let (x0, y0) = ((a.0.min(b.0) - g - cut).floor() as i32, (a.1.min(b.1) - g - cut).floor() as i32);
++                let (x1, y1) = ((a.0.max(b.0) + g + cut).ceil() as i32, (a.1.max(b.1) + g + cut).ceil() as i32);
++                Rectangle::<i32, Physical>::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(all)
++            })
++            .collect();
++        self.orbit.step(step, boxes, None);
++        let radius = (at.radius as f64 + border * at.scale / 2.0) as f32;
++        Some(Self::put(&self.orbit, Place { geo, radius, over: false, ..at }, Kind::Orbit { head: head as f32, long: long as f32, inset: inset as f32, light: set.brightness }))
++    }
++}
++
++/// dust for a window of `size`: more of it small and faint; none in the rounded corners
++fn specks(seed: u64, size: Size<i32, Physical>, scale: f64, amount: f64, radius: f64) -> Vec<Speck> {
++    let (w, h) = (size.w as f64, size.h as f64);
++    let n = (w * h / (scale * scale) / 3000.0 * amount).clamp(3.0, 700.0) as i64;
++    (0..n)
++        .filter_map(|i| {
++            let d = |what| dice(seed, 77, i, what);
++            let (x, y) = (d(1) * w, d(2) * h);
++            if (x < radius || x > w - radius) && (y < radius || y > h - radius) {
++                return None;
++            }
++            let big = d(3) > 0.72;
++            let px = ((if big { 2.0 } else { 1.0 }) * scale).round().max(1.0) as i32;
++            Some((Rectangle::new((x as i32, y as i32).into(), (px, px).into()), if big { 1.0 } else { 0.5 + 0.5 * d(4) }, 0.4 + 1.6 * d(5), d(6) * 6.283))
++        })
++        .collect()
++}
++
++/// small boxes along a star, not one big one round a slanted line
++fn boxes(s: &Star, scale: f64) -> Boxes {
++    let (dx, dy) = (s.head.x - s.tail.x, s.head.y - s.tail.y);
++    let n = ((dx * dx + dy * dy).sqrt() / 48.0).ceil().max(1.0);
++    (0..n as i32)
++        .map(|i| {
++            let at = |k: f64| (s.tail.x + dx * k, s.tail.y + dy * k);
++            let (a, b) = (at(i as f64 / n), at((i + 1) as f64 / n));
++            let (x0, y0) = (((a.0.min(b.0) - GLOW) * scale).floor() as i32, ((a.1.min(b.1) - GLOW) * scale).floor() as i32);
++            let (x1, y1) = (((a.0.max(b.0) + GLOW) * scale).ceil() as i32, ((a.1.max(b.1) + GLOW) * scale).ceil() as i32);
++            Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
++        })
++        .collect()
++}
++
++#[derive(Debug, Clone)]
++enum Kind {
++    /// tail and head, from the window's corner, and how bright
++    Stars(Vec<([f32; 4], f32)>),
++    /// each box's level (0 to 4)
++    Dust(Vec<u8>, f32),
++    Clouds(GlesTexture),
++    Orbit { head: f32, long: f32, inset: f32, light: f32 },
++}
++
++#[derive(Debug, Clone)]
++pub struct Stars {
++    id: Id,
++    commit: CommitCounter,
++    at: Place,
++    kind: Kind,
++    boxes: Boxes,
++    was: Rc<RefCell<VecDeque<(CommitCounter, Boxes)>>>,
++}
++
++impl Element for Stars {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        Rectangle::from_size((self.at.geo.size.w as f64, self.at.geo.size.h as f64).into())
++    }
++    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.at.geo
++    }
++    fn damage_since(&self, _scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
++        if commit == Some(self.commit) {
++            return DamageSet::default();
++        }
++        // (all that changed after that)
++        let was = self.was.borrow();
++        match was.iter().position(|(c, _)| Some(*c) == commit) {
++            Some(i) => was.iter().skip(i + 1).flat_map(|(_, b)| b.iter().copied()).collect(),
++            None => DamageSet::from_slice(&[Rectangle::from_size(self.at.geo.size)]),
++        }
++    }
++    fn alpha(&self) -> f32 {
++        self.at.alpha
++    }
++}
++
++impl<R: RoundRenderer> RenderElement<R> for Stars {
++    fn draw(&self, frame: &mut R::Frame<'_, '_>, src: Rectangle<f64, Buffer>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>], _opaque: &[Rectangle<i32, Physical>]) -> Result<(), R::Error> {
++        if self.boxes.is_empty() || dst.is_empty() || src.size.w <= 0.0 || src.size.h <= 0.0 {
++            return Ok(());
++        }
++        R::stars_draw(frame, self, src, dst, damage)
++    }
++}
++
++/// what every shader here starts with; `p0` to `p5` mean something else in each
++const TOP: &str = r#"
++//_DEFINES_
++precision highp float;
++uniform vec2 size;
++uniform float alpha;
++varying vec2 v_coords;
++#if defined(DEBUG_FLAGS)
++uniform float tint;
++#endif
++uniform vec4 p0;
++uniform vec4 p1;
++uniform vec4 p2;
++uniform vec4 p3;
++uniform vec4 p4;
++uniform vec4 p5;
++uniform vec3 color;
++uniform float radius;
++uniform float k;      // one logical pixel
++uniform float solid;  // how much of what's under it is hidden
++
++float rbox(vec2 p, vec2 h, float r) {
++    vec2 q = abs(p - h) - (h - vec2(r));
++    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++}
++float hash(vec2 p) {
++    vec3 q = fract(vec3(p.xyx) * 0.1031);
++    q += dot(q, q.yzx + 33.33);
++    return fract((q.x + q.y) * q.z);
++}
++// white along the middle (a.x), the theme's colour round it (a.y)
++void show(vec2 a) {
++    vec3 c = min(mix(color, vec3(1.0), 0.55) * a.x + color * a.y, 1.0);
++    gl_FragColor = vec4(c, max(c.r, max(c.g, c.b)) * solid);
++}
++"#;
++
++const STARS: &str = r#"
++vec2 star(vec2 p, vec4 s, float l) {
++    if (l <= 0.0) return vec2(0.0);
++    vec2 d = s.zw - s.xy;
++    float u = clamp(dot(p - s.xy, d) / max(dot(d, d), 0.01), 0.0, 1.0);
++    float off = length(p - s.xy - d * u) / k;
++    float w = mix(0.5, 1.35, u);
++    float line = exp(-off * off / (w * w)) * u * sqrt(u);
++    float halo = max(exp(-off / 3.4) - 0.017, 0.0) * u * u * u * 0.3;
++    float h = length(p - s.zw) / k;
++    float head = exp(-h * h / 7.0) + max(exp(-h / 3.6) - 0.021, 0.0) * 0.45;
++    return vec2(line + head, halo + line * 0.35 + head * 0.35) * l;
++}
++void main() {
++    vec2 p = v_coords * size;
++    vec2 a = star(p, p0, p4.x) + star(p, p1, p4.y) + star(p, p2, p4.z) + star(p, p3, p4.w);
++    show(a * alpha * clamp(0.5 - rbox(p, size * 0.5, radius), 0.0, 1.0));
++}
++"#;
++
++/// the clouds, all of a window's in a small picture (soft as they are, nobody sees that it's small:
++/// drawn at every pixel of a big window, each step took integrated graphics longer than a frame)
++const CLOUDS: &str = r#"#version 300 es
++precision highp float;
++uniform vec2 size;    // the window, in logical pixels
++uniform vec4 set;     // time, strength, seed
++uniform vec3 color;
++in vec2 at;
++out vec4 colour;
++float hash(vec2 p) {
++    vec3 q = fract(vec3(p.xyx) * 0.1031);
++    q += dot(q, q.yzx + 33.33);
++    return fract((q.x + q.y) * q.z);
++}
++float noise(vec2 p) {
++    vec2 i = floor(p), f = fract(p);
++    f = f * f * (3.0 - 2.0 * f);
++    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
++}
++float fog(vec2 p) {
++    return noise(p) * 0.55 + noise(p * 2.1 + 7.3) * 0.29 + noise(p * 4.3 + 2.9) * 0.16;
++}
++void main() {
++    vec2 q = at * size / 340.0 + vec2(set.z * 3.1, set.z);
++    float t = set.x * 0.045;
++    vec2 bend = vec2(fog(q + vec2(t, -t * 0.6)), fog(q + vec2(4.7 - t * 0.7, 1.9)));
++    float a = smoothstep(0.42, 0.86, fog(q + bend * 1.7 + vec2(-t * 0.5, t * 0.3)));
++    float b = smoothstep(0.5, 0.95, fog(q * 1.6 - bend + vec2(t * 0.4, 3.0)));
++    // (a second colour beside the theme's, where they cross)
++    vec3 c = (color * a + mix(color, color.brg, 0.6) * b * 0.6) * set.y * 0.42;
++    colour = vec4(c, max(c.r, max(c.g, c.b)) * 0.4);
++}
++"#;
++/// how much smaller that picture is (logical px to one of its own)
++const SMALL: f64 = 6.0;
++
++/// a window's clouds: their picture, and what it was made for
++#[derive(Debug, Default)]
++pub struct Mist {
++    tex: Option<GlesTexture>,
++    made: Option<(Size<i32, Buffer>, usize, [u32; 6])>,
++}
++struct MistProgram(Option<(u32, i32, i32, i32)>);
++
++/// the clouds' picture for a window of `size` (logical) at `t`, made if it isn't there yet
++pub fn mist_gles(r: &mut GlesRenderer, m: &mut Mist, size: Size<f64, Logical>, t: f32, strength: f32, seed: f32) -> Option<GlesTexture> {
++    if r.egl_context().user_data().get::<MistProgram>().is_none() {
++        let p = match r.with_context(|gl| unsafe { crate::behind::compile(gl, CLOUDS, [c"size", c"set", c"color"]) }) {
++            Ok(Ok(p)) => Some(p),
++            e => {
++                tracing::warn!("nebula effects: the clouds' shader didn't compile: {e:?}");
++                None
++            }
++        };
++        r.egl_context().user_data().insert_if_missing(|| MistProgram(p));
++    }
++    let (p, u_size, u_set, u_color) = r.egl_context().user_data().get::<MistProgram>()?.0?;
++    let small: Size<i32, Buffer> = (((size.w / SMALL).ceil() as i32).clamp(4, 1024), ((size.h / SMALL).ceil() as i32).clamp(4, 1024)).into();
++    let c = COLOR.with(|c| c.get());
++    let now = (small, r.egl_context().get_context_handle() as usize, [t, strength, seed, c[0], c[1], c[2]].map(f32::to_bits));
++    if m.made == Some(now) {
++        return m.tex.clone();
++    }
++    if m.made.is_none_or(|d| (d.0, d.1) != (now.0, now.1)) {
++        // (half floats: dim as they are, 8 bits would show in steps)
++        m.tex = r.create_buffer(Fourcc::Abgr16161616f, small).or_else(|_| r.create_buffer(Fourcc::Abgr8888, small)).ok();
++    }
++    let tex = m.tex.clone()?;
++    r.with_context(|gl| unsafe {
++        crate::behind::into(gl, tex.tex_id(), small, || {
++            gl.UseProgram(p);
++            gl.Uniform2f(u_size, size.w as f32, size.h as f32);
++            gl.Uniform4f(u_set, t, strength, seed, 0.0);
++            gl.Uniform3f(u_color, c[0], c[1], c[2]);
++            gl.DrawArrays(ffi::TRIANGLES, 0, 3);
++            gl.BindTexture(ffi::TEXTURE_2D, tex.tex_id());
++            for (k, v) in [(ffi::TEXTURE_MIN_FILTER, ffi::LINEAR), (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR), (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE), (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE)] {
++                gl.TexParameteri(ffi::TEXTURE_2D, k, v as i32);
++            }
++            gl.BindTexture(ffi::TEXTURE_2D, 0);
++        })
++    }).ok()?;
++    m.made = Some(now);
++    Some(tex)
++}
++
++const ORBIT: &str = r#"
++void main() {
++    vec2 p = v_coords * size - p0.z;
++    vec2 b = size - 2.0 * p0.z;
++    float off = abs(rbox(p, b * 0.5, radius)) / k;
++    // (how far round this is: along the top, down the right, back along the bottom, up the left)
++    float s;
++    vec2 e = min(p, b - p);
++    if (e.y <= e.x) s = p.y < b.y * 0.5 ? p.x : b.x + b.y + b.x - p.x;
++    else s = p.x > b.x * 0.5 ? b.x + p.y : 2.0 * b.x + b.y + b.y - p.y;
++    float round = 2.0 * (b.x + b.y);
++    float behind = mod(p0.x - s, round);
++    float u = clamp(1.0 - behind / p0.y, 0.0, 1.0);
++    float ahead = round - behind;
++    float near = min(ahead, behind) / k;
++    float h = length(vec2(near, off));
++    float line = exp(-off * off / 2.6) * u * u * step(behind, ahead);
++    float halo = max(exp(-off / 6.0) - 0.018, 0.0) * u * u * step(behind, ahead) * smoothstep(0.0, 10.0, near) * 0.8;
++    // (its head: round, and bright past the border on both sides)
++    line = max(line, exp(-h * h / 10.0));
++    halo = max(halo, max(exp(-h / 6.5) - 0.025, 0.0) * 1.1);
++    show(vec2(line, halo) * p0.w * alpha);
++}
++"#;
++
++/// stars, orbit
++struct Programs([Option<GlesPixelProgram>; 2]);
++
++pub fn prepare_gles(r: &mut GlesRenderer) {
++    if r.egl_context().user_data().get::<Programs>().is_some() {
++        return;
++    }
++    let mut names: Vec<_> = ["p0", "p1", "p2", "p3", "p4", "p5"].into_iter().map(|n| UniformName::new(n, UniformType::_4f)).collect();
++    names.push(UniformName::new("color", UniformType::_3f));
++    names.extend(["radius", "k", "solid"].into_iter().map(|n| UniformName::new(n, UniformType::_1f)));
++    let p = [STARS, ORBIT].map(|s| match r.compile_custom_pixel_shader(format!("{TOP}{s}"), &names) {
++        Ok(p) => Some(p),
++        Err(e) => {
++            // (without that one then, nothing worse)
++            tracing::warn!("nebula effects: a shader didn't compile: {e}");
++            None
++        }
++    });
++    r.egl_context().user_data().insert_if_missing(|| Programs(p));
++}
++
++pub fn draw_gles(f: &mut GlesFrame<'_, '_>, s: &Stars, src: Rectangle<f64, Buffer>, dst: Rectangle<i32, Physical>, damage: &[Rectangle<i32, Physical>]) -> Result<(), GlesError> {
++    // (all of the window where it's drawn now: smaller on a zoomed canvas, `dst` maybe a part of it)
++    let (kx, ky) = (dst.size.w as f64 / src.size.w, dst.size.h as f64 / src.size.h);
++    let geo = s.at.geo;
++    let whole = Rectangle::<i32, Physical>::new(
++        ((dst.loc.x as f64 - src.loc.x * kx).round() as i32, (dst.loc.y as f64 - src.loc.y * ky).round() as i32).into(),
++        ((geo.size.w as f64 * kx).round() as i32, (geo.size.h as f64 * ky).round() as i32).into(),
++    );
++    if whole.is_empty() {
++        return Ok(());
++    }
++    let off = dst.loc - whole.loc;
++    let near: Boxes = s.boxes.iter().map(|b| b.to_f64().upscale(Scale { x: kx, y: ky }).to_i32_up()).collect();
++    let dirty: Boxes = damage.iter().map(|d| Rectangle::new(d.loc + off, d.size)).collect();
++    let c = COLOR.with(|c| c.get());
++    if s.at.over {
++        f.with_context(|gl| unsafe { gl.BlendFuncSeparate(ffi::ONE_MINUS_DST_COLOR, ffi::ONE, ffi::ZERO, ffi::ONE) })?;
++    }
++    let r = if let Kind::Dust(levels, light) = &s.kind {
++        (1..5u8).try_for_each(|level| {
++            let mut todo = Boxes::new();
++            for (n, _) in near.iter().zip(levels).filter(|(_, l)| **l == level) {
++                todo.extend(dirty.iter().filter_map(|d| n.intersection(*d)));
++            }
++            let a = level as f32 / 4.0 * light * s.at.alpha;
++            // (half the theme's colour, half white)
++            let c = c.map(|c| (0.5 + 0.5 * c) * a);
++            f.draw_solid(whole, &todo, Color32F::new(c[0], c[1], c[2], a * 0.4))
++        })
++    } else if let Kind::Clouds(tex) = &s.kind {
++        let ts = tex.size();
++        let u = vec![
++            Uniform::new("tex_size", (ts.w as f32, ts.h as f32)),
++            Uniform::new("src", (0f32, 0f32, ts.w as f32, ts.h as f32)),
++            Uniform::new("dst_size", (whole.size.w as f32, whole.size.h as f32)),
++            Uniform::new("radius", s.at.radius * kx as f32),
++            Uniform::new("bottom", s.at.radius * kx as f32),
++            Uniform::new("samples", 4f32),
++            Uniform::new("blur", 0.7f32),
++        ];
++        crate::round::soft_gles(f, tex, Rectangle::from_size(ts.to_f64()), whole, &dirty, s.at.alpha, u)
++    } else {
++        // (each spot drawn once: boxes overlap, and it would be brighter there)
++        let mut todo: Boxes = Vec::new();
++        for d in &dirty {
++            for n in &near {
++                if let Some(b) = n.intersection(*d) {
++                    todo.extend(Rectangle::subtract_rects_many([b], todo.iter().copied()));
++                }
++            }
++        }
++        let (x, y) = (kx as f32, ky as f32);
++        let mut p = [(0f32, 0f32, 0f32, 0f32); 6];
++        let radius = s.at.radius * x;
++        let which = match &s.kind {
++            Kind::Stars(shapes) => {
++                let mut l = [0f32; 4];
++                for (i, (v, light)) in shapes.iter().take(4).enumerate() {
++                    p[i] = (v[0] * x, v[1] * y, v[2] * x, v[3] * y);
++                    l[i] = *light;
++                }
++                p[4] = (l[0], l[1], l[2], l[3]);
++                0
++            }
++            Kind::Orbit { head, long, inset, light } => { p[0] = (head * x, long * x, inset * x, *light); 1 }
++            Kind::Dust(..) | Kind::Clouds(_) => return Ok(()),
++        };
++        let program = f.egl_context().user_data().get::<Programs>().and_then(|p| p.0[which].clone());
++        match program.filter(|_| !todo.is_empty()) {
++            None => Ok(()),
++            Some(program) => {
++                let u = [
++                    Uniform::new("p0", p[0]),
++                    Uniform::new("p1", p[1]),
++                    Uniform::new("p2", p[2]),
++                    Uniform::new("p3", p[3]),
++                    Uniform::new("p4", p[4]),
++                    Uniform::new("p5", p[5]),
++                    Uniform::new("color", (c[0], c[1], c[2])),
++                    Uniform::new("radius", radius),
++                    Uniform::new("k", (s.at.scale as f32 * x).max(0.05)),
++                    Uniform::new("solid", 0.4f32),
++                ];
++                let size: Size<i32, Buffer> = (whole.size.w, whole.size.h).into();
++                f.render_pixel_shader_to(&program, Rectangle::from_size(size.to_f64()), whole, size, Some(&todo), s.at.alpha, &u)
++            }
++        }
++    };
++    if s.at.over {
++        // (as smithay has it)
++        f.with_context(|gl| unsafe { gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA) })?;
++    }
++    r
++}
++
++/// how strong it all is over a window that lets `through` of its glass be seen: even a little
++/// see-through shows them
++/// (`own`: an app that fades only its own background, by how much isn't known here)
++pub fn strength(through: f32, own: bool) -> f32 {
++    let s = 1.0 - (1.0 - through.clamp(0.0, 1.0)).powi(12);
++    if own && s > 0.0 { s.max(0.65) } else { s }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const SET: Set = Set { amount: 12.0, speed: 750.0, length: 180.0, brightness: 0.8, wallpaper: false };
++
++    #[test]
++    fn as_many_a_minute_as_asked() {
++        for amount in [2.0, 12.0, 40.0] {
++            let set = Set { amount, ..SET };
++            let (mut n, mut before) = (0, 0);
++            for i in 0..60 * 60 * 20 {
++                let now = sky(&set, 7, (1200.0, 800.0).into(), i as f64 / 20.0).len();
++                n += now.saturating_sub(before);
++                before = now;
++            }
++            let a_minute = n as f64 / 60.0;
++            assert!((a_minute / amount - 1.0).abs() < 0.2, "{amount}: {a_minute}");
++        }
++    }
++
++    #[test]
++    fn nothing_glows_outside_its_boxes() {
++        for i in 0..4000 {
++            for s in sky(&SET, 3, (900.0, 700.0).into(), i as f64 * 0.05) {
++                let b = boxes(&s, 1.0);
++                for k in 0..=20 {
++                    let k = k as f64 / 20.0;
++                    let p = ((s.tail.x + (s.head.x - s.tail.x) * k) as i32, (s.tail.y + (s.head.y - s.tail.y) * k) as i32);
++                    assert!(b.iter().any(|b| b.contains(Point::from(p))));
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn odd_settings_are_taken_well() {
++        assert_eq!(parse("not json"), All::default());
++        assert_eq!(parse("{}"), All::default());
++        assert_eq!(parse(r#"{"stars":{"on":false,"amount":5},"dust":7,"orbit":null}"#), All::default());
++        assert_eq!(parse(r#"{"effects":{"on":false},"stars":{"on":true}}"#), All::default());
++        assert_eq!(parse(r#"{"stars":{"on":true}}"#).stars.unwrap().amount, 12.0);
++        let s = parse(r#"{"stars":{"on":true,"amount":-4,"speed":"fast","length":1e9}}"#).stars.unwrap();
++        assert_eq!((s.amount, s.speed, s.length), (1.0, 750.0, 600.0));
++        assert!(sky(&s, 1, (0.0, 0.0).into(), 5.0).is_empty());
++    }
++
++    /// what a screen that last drew at some change is told: all that changed after it, nothing more
++    #[test]
++    fn a_screen_is_told_what_it_missed() {
++        let b = |x: i32| Rectangle::<i32, Physical>::new((x, 0).into(), (4, 4).into());
++        let at = Place { geo: Rectangle::from_size((100, 100).into()), radius: 0.0, scale: 1.0, alpha: 1.0, over: false };
++        let mut t = Track::default();
++        t.step(1, vec![b(0)], None);
++        let first = t.commit;
++        t.step(2, vec![b(10)], None);
++        t.step(2, vec![b(10)], None);
++        let second = t.commit;
++        t.step(3, vec![], None);
++        let e = Sky::put(&t, at, Kind::Stars(vec![]));
++        let since = |c| e.damage_since(1.0.into(), c).iter().copied().collect::<Vec<_>>();
++        assert_eq!(since(Some(first)), vec![b(0), b(10), b(10)]);
++        assert_eq!(since(Some(second)), vec![b(10)]);
++        assert!(since(Some(t.commit)).is_empty());
++        assert_eq!(since(None), vec![Rectangle::from_size((100, 100).into())]);
++    }
++}
+diff --git a/monolith/native/bedrock/src/udev.rs b/monolith/native/bedrock/src/udev.rs
+index 405653c..6bc541a 100644
+--- a/monolith/native/bedrock/src/udev.rs
++++ b/monolith/native/bedrock/src/udev.rs
+@@ -1049,7 +1049,7 @@ impl AnvilState<UdevData> {
+     /// again next refresh: the WM's animations, an animated pointer, a commit held for a time
+     /// (commit-timing: let through only by a pass at or after it)
+     fn keeps_moving(&self, output: &Output) -> bool {
+-        if self.wm.animating() {
++        if self.wm.animating() || self.stars_moving(output) {
+             return true;
+         }
+         // (an animated pointer: only the screen it's on; every other one was looked at each
+@@ -1298,7 +1298,19 @@ impl AnvilState<UdevData> {
+                         })
+                         .map(|(i, _)| i)
+                 })
+-                .unwrap_or(preferred);
++                .unwrap_or_else(|| {
++                    // (nothing set, and asked for by whoever started it, as the login screen does: the
++                    // screen's own size at the fastest it goes)
++                    if std::env::var_os("BEDROCK_FASTEST").is_none() {
++                        return preferred;
++                    }
++                    let modes = connector.modes();
++                    let size = modes[preferred].size();
++                    (0..modes.len())
++                        .filter(|i| modes[*i].size() == size && !modes[*i].flags().contains(smithay::reexports::drm::control::ModeFlags::INTERLACE))
++                        .max_by_key(|i| WlMode::from(modes[*i]).refresh)
++                        .unwrap_or(preferred)
++                });
+ 
+             // (HDMI scaling: before the mode is set, so the picture comes up at its size)
+             match crate::underscan::apply(drm_device, connector.handle(), &output_name) {
+diff --git a/monolith/native/bedrock/src/wm.rs b/monolith/native/bedrock/src/wm.rs
+index 5cbc932..ce49143 100644
+--- a/monolith/native/bedrock/src/wm.rs
++++ b/monolith/native/bedrock/src/wm.rs
+@@ -1246,7 +1246,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                     let solid = if self.wm.focused == Some(p.id) { see.opacity } else { see.inactive_opacity };
+                     let own = !l.own_opacity.is_empty() && { let id = window_names(&w).1; l.own_opacity.iter().any(|a| a.eq_ignore_ascii_case(&id)) };
+                     let through = if own { 0.0 } else { (1.0 - solid) as f32 };
+-                    if fullscreen || !glass { w.set_veil(0.0, 0.0) } else { w.set_veil(through, see.blur.max(0.01) as f32) }
++                    if fullscreen || !glass { w.set_veil(0.0, 0.0, 0.0) } else { w.set_veil(through, see.blur.max(0.01) as f32, crate::stars::strength((1.0 - solid) as f32, own)) }
+                 }
+                 w.set_home(&o.name());
+                 self.wm.leaving.remove(&p.id);
+@@ -1414,8 +1414,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+             self.relayout();
+         }
+         // (corners as Monolith's Roundness: a change in its Settings shows within a second)
+-        if self.wm.corner_at.elapsed().as_millis() >= 1000 {
++        // (at once when the settings were written)
++        if crate::stars::touched() || self.wm.corner_at.elapsed().as_millis() >= 1000 {
+             self.wm.corner_at = Instant::now();
++            if crate::stars::load() {
++                crate::redraw::dirty();
++            }
+             // (and how see-through windows are, and the blurs)
+             let seen = config::seen(&self.wm.config.look);
+             if seen != self.wm.seen {
+@@ -1476,9 +1480,46 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+         // (what a listener's socket couldn't take at once, sent on as it reads: it waited for the
+         // next change before, half a line left hanging when nothing changed (#54))
+         self.wm.ipc.flush_waiting();
++        // (Nebula Shell's effects: something on its way, its screen woken; dust and clouds at each step)
++        let due = crate::stars::tick(self.wm.focused);
++        if self.space.outputs().any(|o| self.stars_moving(o) || due && self.sky_seen(o)) {
++            crate::redraw::dirty();
++        }
+         self.wm.animating()
+     }
+ 
++    /// whether `output` shows any sky at all (not off, locked, or under a fullscreen window)
++    fn sky_shown(&self, output: &Output) -> bool {
++        !self.wm.screens_off && !self.is_locked() && output.user_data().get::<FullscreenSurface>().is_none_or(|f| f.get().is_none())
++    }
++
++    /// whether dust or clouds are in view on `output`
++    fn sky_seen(&self, output: &Output) -> bool {
++        self.sky_shown(output)
++            && (crate::stars::dusty_wallpaper() || self.space.elements_for_output(output).any(|w| w.decoration_state().veil.1 > 0.0))
++    }
++
++    /// whether something of theirs flies on `output` (stars.rs)
++    pub fn stars_moving(&self, output: &Output) -> bool {
++        let Some(screen) = self.space.output_geometry(output) else { return false };
++        if !self.sky_shown(output) {
++            return false;
++        }
++        if output.user_data().get::<crate::render::ScreenSky>().is_some_and(|s| s.0.borrow().moving_wallpaper(screen.size)) {
++            return true;
++        }
++        self.space.elements().any(|w| {
++            let st = w.decoration_state();
++            if st.veil.1 <= 0.0 || st.home.as_deref().is_some_and(|h| h != output.name()) {
++                return false;
++            }
++            let bar = if st.is_ssd { crate::shell::ssd::HEADER_BAR_HEIGHT } else { 0 };
++            let size = smithay::desktop::space::SpaceElement::geometry(&w.0).size;
++            let size = Size::from((size.w, size.h + bar));
++            self.space.element_location(w).is_some_and(|at| screen.overlaps(Rectangle::new(at, size))) && st.sky.moving(size, win_id(w))
++        })
++    }
++
+     /// the windows raised in the order they should stand in (tiles under floating ones, the
+     /// focused one in front in Drift)
+     pub(crate) fn restack(&mut self) {
+@@ -2400,6 +2441,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+                     return Err(format!("reloaded, but {said}"));
+                 }
+             }
++            // (Nebula Shell asks whether its effects are here)
++            "nebula" => {}
+             "keyboard-layout-next" => self.next_keyboard_layout(),
+             // (Settings → Displays → Main monitor: "main-screen DP-1" kept, the pointer put there
+             // now; "main-screen none" forgets it (the biggest screen then))
+@@ -2735,6 +2778,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+ 
+     /// the theme's palette was written: the borders in its colours now
+     pub fn recolor_borders(&mut self) {
++        crate::stars::recolor();
+         let before = (self.wm.active_color, self.wm.inactive_color);
+         let look = self.wm.config.look.clone();
+         self.wm.color_borders(&look);
+diff --git a/monolith/native/bedrock/src/input_handler.rs b/monolith/native/bedrock/src/input_handler.rs
+index 9f6dbdf..0158615 100644
+--- a/monolith/native/bedrock/src/input_handler.rs
++++ b/monolith/native/bedrock/src/input_handler.rs
+@@ -171,6 +171,11 @@ impl<BackendData: Backend> AnvilState<BackendData> {
+ 
+         // (locked: the keys to the lock screen alone, no actions; a VT switch still works)
+         if self.is_locked() {
++            // (the lock screen isn't there yet: the shortcut that asked for it being let go is
++            // nobody's business; a key pressed is the lock screen's already)
++            if matches!(self.extras.lock, crate::lock::LockState::Pending(..)) && state == KeyState::Released {
++                return keyboard.input(self, keycode, state, serial, time, |_, _, _| FilterResult::Intercept(KeyAction::None)).unwrap_or(KeyAction::None);
++            }
+             self.focus_lock();
+             return keyboard
+                 .input(self, keycode, state, serial, time, |_, modifiers, handle| {

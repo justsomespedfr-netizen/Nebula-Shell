@@ -22,6 +22,7 @@ NEEDED=(
     pipewire pipewire-pulse pipewire-alsa wireplumber libpulse pavucontrol pamixer playerctl alsa-utils easyeffects lsp-plugins-lv2
     bluez bluez-utils networkmanager iw brightnessctl ddcutil acpi upower lm_sensors libnotify zenity
     quickshell awww hyprpolkitagent xdg-user-dirs   # the launcher and menus, the wallpaper, password prompts
+    gtk4 gtk4-layer-shell libepoxy pciutils   # Nebula's animations and its panel
     wl-clipboard cliphist wl-clip-persist grim slurp satty wf-recorder gpu-screen-recorder swaylock wlsunset wmctrl
     qt5ct qt6ct qt5-wayland qt6-wayland adw-gtk-theme adwaita-icon-theme papirus-icon-theme
     ttf-jetbrains-mono ttf-jetbrains-mono-nerd ttf-material-symbols-variable noto-fonts noto-fonts-cjk noto-fonts-emoji
@@ -114,6 +115,9 @@ main() {
     for a in bedrock monolith-bar strata; do
         ldd "$tmp/p/home/.local/bin/$a" 2>&1 | grep -E 'not found' && die "$a can't run with this system's libraries. Update the system (sudo pacman -Syu) and run this again."
     done
+    for a in bin/live-wallpaper share/logout-animation/logout share/nebula-arrive/arrive; do
+        ldd "$tmp/p/home/.local/$a" 2>&1 | grep -E 'not found' && warn "${a##*/} can't run with this system's libraries; the desktop works without it."
+    done
     "$tmp/p/home/.local/bin/bedrock" --version >/dev/null 2>&1 || die "Bedrock doesn't start on this computer."
 
     say "Settings"
@@ -153,6 +157,8 @@ main() {
     say "Done"
     echo "   Restart (the system was updated), then pick Bedrock on the login screen, or run start-bedrock from a text console."
     echo "   Super: app launcher    Super+Return: terminal    Super+B: LibreWolf    Super+W: wallpaper    Super+Q: close"
+    echo "   Super+N: Nebula Shell, the settings    Super+Esc: power menu    Super+L: lock"
+    echo "   Optional: Nebula's login screen, see the README"
     pacman -T lavat >/dev/null || echo "   Optional, from the AUR: paru -S lavat   (the lava lamp; it's themed already)"
     echo "   To go back: python3 ~/.local/share/bedrock-dotfiles/setup.py --undo"
 }

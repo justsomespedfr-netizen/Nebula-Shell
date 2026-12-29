@@ -12,27 +12,30 @@ DIST = HERE + ('/dist-public' if PUBLIC else '/dist'); PAY = DIST + '/payload'
 # whole folders, put in place as one
 UNITS = '''.local/share/monolith .local/share/theme-live .local/share/rofi-glass .local/share/cmatrix-theme .local/share/lavat-theme
 .local/share/bedrock-translucent .local/share/icons/YAMIS .local/share/icons/Bibata-Modern-Ice .local/share/fonts/monolith
-.local/share/fonts/google-sans-flex-ui .local/share/wallpaper-carousel .local/share/polkit-prompt .local/share/live-wallpaper'''.split()
+.local/share/fonts/google-sans-flex-ui .local/share/wallpaper-carousel .local/share/polkit-prompt .local/share/live-wallpaper
+.local/share/nebula-shell .local/share/nebula-lock .local/share/nebula-greeter .local/share/nebula-arrive .local/share/logout-animation'''.split()
 # single files, and folders whose files are put in one by one beside what's there
 FILES = '''.local/bin/bedrock .local/bin/monolith-bar .local/bin/strata .local/bin/fetch .local/bin/start-bedrock
 .local/bin/bedrock-refresh-guard .local/bin/bedrock-next-window .local/bin/rofi-launcher .local/bin/theme-live .local/bin/theme-live-portal
 .local/bin/bedrock-launcher .local/bin/bedrock-wallpaper .local/bin/bedrock-wallpaper-picker .local/bin/bedrock-bluetooth .local/bin/bedrock-polkit
 .local/bin/bedrock-screenshot .local/bin/bedrock-close-and-quit .local/bin/no-notifications .local/bin/wallpaper-colours .local/bin/live-wallpaper
 .local/bin/kitty .local/bin/kitten .local/bin/cmatrix .local/bin/lavat .local/bin/arch-spin-recolor
+.local/bin/nebula-shell .local/bin/nebula-lock .local/bin/nebula-look .local/bin/nebula-power .local/bin/bedrock-logout .local/bin/bedrock-pointer-screen .local/bin/wallpaper-fit
 .local/share/icons/default/index.theme .local/share/icons/hicolor/scalable/apps/strata.svg
 .local/share/applications/monolith-appimages.desktop .local/share/applications/monolith-phone.desktop .local/share/applications/monolith-settings.desktop
 .local/share/applications/monolith-theme.desktop .local/share/applications/strata.desktop
 .local/share/dbus-1/services .local/share/xdg-desktop-portal/portals
-.config/bedrock/config.toml .config/bedrock/animations.toml .config/bedrock/monolith.toml
+.config/bedrock/config.toml .config/bedrock/animations.toml .config/bedrock/monolith.toml .config/nebula-shell/visuals.json
 .config/monolith/app-picks .config/monolith/settings.json .config/monolith/next.json .config/monolith/fastfetch
 .config/kitty .config/rofi .config/cava .config/btop .config/fastfetch .config/fetch .config/zsh/greeting.zsh .config/gtk-3.0/settings.ini .config/gtk-4.0/settings.ini
 .config/qt5ct .config/qt6ct .config/strata/settings.json .config/xdg-desktop-portal/bedrock-portals.conf .config/xdg-desktop-portal-wlr/Bedrock
 .config/systemd/user/theme-live.service .config/systemd/user/theme-live.path .config/systemd/user/theme-live-portal.service .config/systemd/user/bedrock-refresh-guard.service
+.config/systemd/user/nebula-greeter-look.path .config/systemd/user/nebula-greeter-look.service
 .config/environment.d/60-monolith-path.conf .config/starship.toml .config/xdg-terminals.list .zshrc
 .local/state/monolith/shell-palette.json .local/state/monolith/next-palette.json .local/state/monolith/next-palette.from .local/state/monolith/version
 .local/state/monolith/desktop .local/state/monolith/app-defaults .local/state/monolith/icons-set .local/state/monolith/kitty_fastfetch.done'''.split()
 ROOT = ['/usr/local/bin/monolith-start-bedrock', '/usr/share/wayland-sessions/bedrock.desktop', '/etc/pam.d/monolith']
-SKIP = re.compile(r'(^|/)__pycache__(/|$)|bedrock-translucent/source-|\.before-|\.bak|~$|\.part$|/instruction for theme\.txt$|\.before\.')
+SKIP = re.compile(r'(^|/)__pycache__(/|$)|bedrock-translucent/source-|\.before-|/before-|\.bak|~$|\.part$|/instruction for theme\.txt$|\.before\.')
 
 def copy(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy2(src, dst, follow_symlinks=False)
@@ -72,6 +75,9 @@ if PUBLIC: open(PAY + '/home/.config/bedrock/wallpaper', 'w').write(f'{H}/Pictur
 else: copy(H + '/.config/bedrock/wallpaper', PAY + '/home/.config/bedrock/wallpaper')
 edit('.config/fetch/config', lambda s: re.sub(r'(?m)^# \(names only.*\n(custom_GPU.*\n)+', 'gpu\n', s))
 edit('.config/bedrock/config.toml', lambda s: s.rstrip('\n') + '\n\n[input.touchpad]   # (added for the laptop; Settings -> Input wins over this)\ntap = true\n')
+if PUBLIC: edit('.config/bedrock/config.toml', lambda s: re.sub(r'(?m)^"Super\+[CV]" = .*\n', '', s))   # (keys for this PC's own apps, Claude and Obsidian)
+# (a new account has no Pictures folder of its own yet, or one by another name: install.sh puts the wallpapers in ~/Pictures)
+edit('.local/bin/bedrock-wallpaper-picker', lambda s: re.sub(r'(?m)^(dir=.*/Wallpapers"\n)', r'\1[ -d "$dir" ] || dir="$HOME/Pictures/Wallpapers"\n', s))
 edit('.config/kitty/user.conf', lambda s: s.rstrip('\n') + '\n\n# zsh here, whatever the login shell is (added by bedrock-dotfiles)\nshell /usr/bin/zsh\n')
 for v in ('3.0', '4.0'): edit(f'.config/gtk-{v}/settings.ini', lambda s: re.sub(r'(?m)^gtk-modules=.*\n', '', s).replace('breeze_cursors', 'Bibata-Modern-Ice').replace('gtk-xft-dpi=122880', 'gtk-xft-dpi=98304'))   # (Plasma's 125% text)
 # the session's settings, for Bedrock alone: in environment.d they'd reach the laptop's other desktops too

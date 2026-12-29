@@ -2,6 +2,15 @@
 
 A [Monolith](https://github.com/apolloKapa/monolith) + Bedrock desktop with real blur behind see-through windows, and colours that follow the wallpaper everywhere, live: the launcher and menus, kitty, Rofi, cava, btop, GTK and Qt apps, and LibreWolf.
 
+It comes with **Nebula Shell**, a space-themed set of its own:
+
+- a settings panel for Wi-Fi, Bluetooth, sound, displays, mouse, wallpaper, visuals, effects, windows, shortcuts and power
+- a lock screen, a logout animation and a power menu, with your windows orbiting a planet
+- shooting stars, dust and clouds in see-through windows, and a comet round the focused one
+- a circle that opens onto the desktop when you log in
+- live wallpapers, in step on every monitor
+- a login screen, if you want it (see below)
+
 ## Install
 
 For CachyOS and other Arch-based systems, x86_64:
@@ -19,6 +28,9 @@ It asks before it starts. Then it updates the system, installs the packages it n
 | Super+B | LibreWolf |
 | Super+E | files |
 | Super+W | wallpaper picker |
+| Super+N | Nebula Shell, the settings panel |
+| Super+Esc | power menu: shut down, sleep, restart |
+| Super+Shift+L | log out, with the animation |
 | Super+Shift+B | Bluetooth |
 | Super+Q | close the window and quit its app |
 | Super+O | switch between Tiling and Canvas |
@@ -33,9 +45,33 @@ Two options, added at the end like this: `| bash -s -- --no-wallpapers`
 - `--no-wallpapers`: one wallpaper, not Monolith's whole collection (213 MB)
 - `--no-packages`: only the files, without touching packages
 
+## Update
+
+Run the install command again. Files you changed since are kept in `~/.local/share/bedrock-dotfiles/before-DATE`.
+
+## Nebula's login screen
+
+Optional, because it replaces the login screen you have. It needs `greetd`:
+
+```bash
+sudo pacman -S --needed greetd greetd-tuigreet
+```
+
+Switch off the login screen you have now (`sddm`, `gdm`, `plasmalogin`...), without `--now`, or your session ends:
+
+```bash
+sudo systemctl disable sddm
+```
+
+```bash
+sudo sh ~/.local/share/nebula-greeter/install.sh
+```
+
+It's there from the next restart. If it can't start, a plain text login comes instead. To take it out, add `remove` to the last command and enable your old one again.
+
 ## Undo
 
-Your own settings are kept, and this puts them back:
+Your own settings are kept, and this puts them back (take Nebula's login screen out first, if you added it):
 
 ```bash
 python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
@@ -50,6 +86,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 - **Monolith's shell doesn't start by itself**: no bar, dock or Settings window. Super+H starts it for the session, and then its keys work too (Super+S: settings, Super+P: all keys). To have it at every login, delete the `autostart` lines in `~/.config/bedrock/config.toml`.
 - **Notifications are off**, for every app. To have them back, delete `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service` and install a notification program such as mako.
 - In LibreWolf, `resistFingerprinting` is off, because it makes every website light; `fingerprintingProtection` is on in its place. To go back, take those three lines out of `user.js` in your profile and turn `privacy.resistFingerprinting` on in `about:config`.
+- **Live wallpapers and animations** are drawn by the second graphics card, where there is one. On a laptop that costs battery: put `DRI_PRIME=0` in `~/.config/bedrock/session.env` to use the first.
 - Nothing locks the screen or puts the computer to sleep by itself.
 
 ## What's in here

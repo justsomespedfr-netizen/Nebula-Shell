@@ -3,7 +3,7 @@
 Nothing of yours is deleted: what was there first is kept in ~/.local/share/bedrock-dotfiles/original."""
 import configparser, glob, json, os, re, shutil, struct, subprocess, sys, time
 H = os.path.expanduser('~'); STATE = H + '/.local/share/bedrock-dotfiles'; ORIG = STATE + '/original'; NEW = STATE + '/created.txt'
-SERVICES = ['theme-live.path', 'theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service']; NOW = time.strftime('%Y%m%d-%H%M%S')
+SERVICES = ['theme-live.path', 'theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service', 'nebula-greeter-look.path']; NOW = time.strftime('%Y%m%d-%H%M%S')
 PREFS = ('toolkit.legacyUserProfileCustomizations.stylesheets', 'browser.tabs.allow_transparent_browser')
 
 def say(s): print('  ' + s, flush=True)
@@ -148,6 +148,7 @@ def install(pay):
 
 def undo():
     if not os.path.isdir(STATE): sys.exit('Nothing to undo here.')
+    if os.path.exists('/usr/local/lib/nebula-greeter'): sys.exit(f'Nebula\'s login screen is still in use. Take it out first, then run this again:\n  sudo sh {H}/.local/share/nebula-greeter/install.sh remove')
     run('systemctl', '--user', 'disable', '--now', *SERVICES); out = f'{H}/bedrock-dotfiles-removed-{NOW}'
     for r in created():
         if os.path.lexists(f'{H}/{r}'): move(f'{H}/{r}', f'{out}/{r}')

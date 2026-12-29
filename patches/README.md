@@ -4,7 +4,7 @@ The source of the modified programs in the release. To build them:
 
 ```bash
 git clone --branch v8.1.0 https://github.com/apolloKapa/monolith && cd monolith
-for p in translucent theme-borders modes-and-live-blur settings-catalogue window-size-and-side focus-next-on-close hover-centers input-retry ask-size-again real-blur input-revoked frame-timing unplug zoom-blur canvas-pan no-notifications-no-lock no-launcher-no-alttab files-window-size files-7z-progress; do git apply ../patches/$p.patch; done
+for p in translucent theme-borders modes-and-live-blur settings-catalogue window-size-and-side focus-next-on-close hover-centers input-retry ask-size-again real-blur input-revoked frame-timing unplug zoom-blur canvas-pan no-notifications-no-lock no-launcher-no-alttab files-window-size files-7z-progress match-screen-heights nebula-effects; do git apply ../patches/$p.patch; done
 for d in bedrock bar strata; do (cd monolith/native/$d && cargo build --release); done
 ```
 
@@ -21,6 +21,8 @@ for d in bedrock bar strata; do (cd monolith/native/$d && cargo build --release)
 | unplug | Unplugging the only screen no longer ends the session |
 | zoom-blur | On a zoomed canvas, the blur shows the right part of the wallpaper |
 | canvas-pan | Super + holding the wheel moves the canvas, over windows too (`canvas_drag`) |
+| match-screen-heights | The pointer keeps its real height going between screens (`match_screen_heights`) |
+| nebula-effects | Nebula's shooting stars, dust, clouds and the comet round the focused window; the blurred wallpaper is kept instead of redone each frame, which makes everything smoother |
 | no-notifications-no-lock | Monolith's shell without its notifications and lock screen |
 | no-launcher-no-alttab | Monolith's shell without its launcher and Alt+Tab switcher |
 | files-window-size | Strata opens at Bedrock's `window_size` |

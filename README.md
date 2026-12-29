@@ -9,6 +9,7 @@ What makes it Nebula Shell:
 - shooting stars, dust and clouds in see-through windows, and a comet round the focused one
 - a circle that opens onto the desktop when you log in
 - live wallpapers, in step on every monitor
+- a ring of bars behind the planet, and a background that moves, while music plays
 - a login screen, if you want it (see below)
 
 ## Install

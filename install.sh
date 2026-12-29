@@ -6,7 +6,7 @@
 # Undo:  python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
 set -euo pipefail
 
-BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v3}"
+BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v4}"
 
 NEEDED=(
     # Bedrock, Monolith and what they call
@@ -99,7 +99,7 @@ main() {
     trap "rm -rf '$tmp'" EXIT
     say "Downloading the desktop (69 MB)"
     curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
-    echo "895f78001c0ab23e172f519e956e563d98b46cb50fd53244b333e3bca42ed8ec  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
+    echo "9a29dd4ef87e65e2184ccf5a9a243e5ffaa069174f59a2432f7a287bf52b15a2  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     [ -z "$pkgs" ] || packages
     command -v zstd >/dev/null && command -v python3 >/dev/null || die "zstd and python are needed."

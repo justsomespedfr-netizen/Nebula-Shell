@@ -25,13 +25,19 @@ For CachyOS and other Arch-based systems, x86_64:
 curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install.sh | bash
 ```
 
-For Ubuntu 26.04 and newer, x86_64:
+For Ubuntu 26.04 and newer, x86_64 (most PCs):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install-ubuntu.sh | bash
 ```
 
-Both ask before they start. The Arch one updates the system too, as Arch needs. Then it installs the packages it needs, puts the settings in place and adds Bedrock to the login screen. Restart and pick **Bedrock** there (on Ubuntu: the cogwheel, after picking your name).
+For Ubuntu 26.04 and newer on 64-bit ARM (Raspberry Pi 4 and 5, ARM laptops). `uname -m` says `aarch64` there:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install-ubuntu-arm.sh | bash
+```
+
+They ask before they start. The Arch one updates the system too, as Arch needs. Then it installs the packages it needs, puts the settings in place and adds Bedrock to the login screen. Restart and pick **Bedrock** there (on Ubuntu: the cogwheel, after picking your name).
 
 | Keys | |
 | --- | --- |
@@ -66,6 +72,7 @@ Run the install command again. Files you changed since are kept in `~/.local/sha
 - **24.04 and older can't run it**: Bedrock needs newer system libraries. The installer says so and changes nothing.
 - Quickshell, awww, matugen, the GTK theme and two fonts aren't in Ubuntu 26.04. They come with the release, built on Ubuntu 26.04 by [`src/ubuntu-extras.sh`](src/ubuntu-extras.sh), and go in your home folder.
 - LibreWolf comes from its makers' own package source, which the installer adds with `extrepo`. It asks first.
+- **On ARM** every program is compiled for it from the same source. It was tested in an emulated ARM Ubuntu 26.04, not on a real ARM computer yet. On a Raspberry Pi, the effects may be too much for the graphics: Super+G (game mode) turns them all off, and Super+N → Effects one by one.
 - After moving to a newer Ubuntu, run the install command again.
 - Nebula's login screen (below) is for Arch-based systems for now. Ubuntu's own works.
 - It was tested in a clean Ubuntu 26.04, but not on a real Ubuntu computer yet, and 26.10 has not been tried. Please [open an issue](https://github.com/justsomespedfr-netizen/Nebula-Shell/issues) if something is off.
@@ -115,7 +122,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 
 ## What's in here
 
-- `install.sh` and `install-ubuntu.sh`: the installers. The files they put in place are in the [release](https://github.com/justsomespedfr-netizen/Nebula-Shell/releases).
+- `install.sh`, `install-ubuntu.sh` and `install-ubuntu-arm.sh`: the installers. The files they put in place are in the [release](https://github.com/justsomespedfr-netizen/Nebula-Shell/releases).
 - `src/`: how the installer and the release are made (`build.py --public OWNER/REPO TAG`; `ubuntu-extras.sh` first, on Ubuntu).
 - `patches/`: the source of the changes to Bedrock, Monolith and Strata 8.1.0.
 
@@ -124,4 +131,5 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 - [Monolith, Bedrock and Strata](https://github.com/apolloKapa/monolith) by apolloKapa. The desktop and its programs are GPL-3.0, and the installer's own parts are AGPL-3.0. The Bedrock, Monolith and Strata programs in the release are modified: their source is Monolith's `v8.1.0` tag plus `patches/`.
 - [Bibata](https://github.com/ful1e5/Bibata_Cursor) cursors, YAMIS icons, the cava shaders and the fonts belong to their authors, under their own licences.
 - For Ubuntu, unchanged: [Quickshell](https://github.com/quickshell-mirror/quickshell) 0.3.2 (LGPL-3.0), [awww](https://codeberg.org/LGFae/awww) 0.12.1 (GPL-3.0), [matugen](https://github.com/InioX/matugen) 4.2.0 (GPL-2.0), [adw-gtk3](https://github.com/lassekongo83/adw-gtk3) 6.5 (LGPL-2.1), JetBrains Mono Nerd Font (OFL-1.1) and Material Symbols (Apache-2.0). Where each source is: `src/ubuntu-extras.sh`.
+- [fetch](src/fetch) by areofyl, changed a little: ISC, see `src/fetch/LICENSE`.
 - Everything else here: GPL-3.0, see `LICENSE`.

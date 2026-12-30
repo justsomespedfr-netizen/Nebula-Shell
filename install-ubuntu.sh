@@ -7,7 +7,7 @@
 # Undo:  python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
 set -euo pipefail
 
-BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v9}"
+BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v10}"
 
 NEEDED=(
     # Bedrock, Monolith and what they call
@@ -92,7 +92,7 @@ main() {
     command -v apt-get >/dev/null || die "this is for Ubuntu. For Arch-based systems there's install.sh."
     v=$(ldd --version | sed -n '1s/.* //p')
     dpkg --compare-versions "$v" ge 2.43 || die "this needs Ubuntu 26.04 or newer. This is $(. /etc/os-release; echo "${PRETTY_NAME:-something older}"), and its libraries are too old for Bedrock."
-    [ "$(uname -m)" = x86_64 ] || die "the programs in it are for x86_64 computers."
+    [ "$(uname -m)" = x86_64 ] || die "this one is for x86_64 computers. For Ubuntu on ARM there's install-ubuntu-arm.sh."
     case "$BASE" in http://* | https://*) ;; *) die "no download address: set BEDROCK_DOTS_URL" ;; esac
     # (piped into bash, this script is the input: questions go to the terminal itself)
     TTY=; IN=/dev/null
@@ -112,9 +112,9 @@ main() {
     tmp=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/bedrock-dotfiles.XXXXXX" 2>/dev/null || mktemp -d)
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" EXIT
-    say "Downloading the desktop (69 MB)"
+    say "Downloading the desktop (70 MB)"
     curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
-    echo "881aae9feb2db659a66eafdb36fb9cc60e8492f86d6a2eb2188f2f128eb347e7  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
+    echo "386c52f7229eaec57c9228c1c588d1612567e15d7d32d8cb90e9c639b0a4c8dd  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     echo "   What Ubuntu doesn't have (21 MB)"
     curl -fL# --retry 3 -o "$tmp/ubuntu.tar.zst" "$BASE/ubuntu-extras.tar.zst" || die "couldn't download it from $BASE"

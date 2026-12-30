@@ -2,3 +2,4 @@ __pycache__/
 dist/
 dist-public/
 ubuntu-extras.tar.zst
+ubuntu-arm.tar.zst

@@ -4,7 +4,12 @@
 # For CachyOS and other Arch-based systems.   curl -fsSL URL/install.sh | bash
 #arch>
 #<ubuntu
+#<intel
 # For Ubuntu 26.04 and newer.   curl -fsSL URL/install-ubuntu.sh | bash
+#intel>
+#<arm
+# For Ubuntu 26.04 and newer on 64-bit ARM (Raspberry Pi 4 and 5, ARM laptops).   curl -fsSL URL/install-ubuntu-arm.sh | bash
+#arm>
 #ubuntu>
 #<walls
 #   ... | bash -s -- --no-wallpapers    without the wallpapers (@SIZE_WALLS@)
@@ -164,7 +169,12 @@ main() {
     v=$(ldd --version | sed -n '1s/.* //p')
     dpkg --compare-versions "$v" ge 2.43 || die "this needs Ubuntu 26.04 or newer. This is $(. /etc/os-release; echo "${PRETTY_NAME:-something older}"), and its libraries are too old for Bedrock."
     #ubuntu>
-    [ "$(uname -m)" = x86_64 ] || die "the programs in it are for x86_64 computers."
+    #<intel
+    [ "$(uname -m)" = x86_64 ] || die "this one is for x86_64 computers. For Ubuntu on ARM there's install-ubuntu-arm.sh."
+    #intel>
+    #<arm
+    [ "$(uname -m)" = aarch64 ] && [ "$(dpkg --print-architecture)" = arm64 ] || die "this one is for 64-bit ARM computers. For others there's install-ubuntu.sh."
+    #arm>
     case "$BASE" in http://* | https://*) ;; *) die "no download address: set BEDROCK_DOTS_URL" ;; esac
     # (piped into bash, this script is the input: questions go to the terminal itself)
     TTY=; IN=/dev/null
@@ -189,8 +199,13 @@ main() {
     echo "@SHA_MAIN@  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
 
     #<ubuntu
+    #<intel
     echo "   What Ubuntu doesn't have (@SIZE_UBUNTU@)"
-    curl -fL# --retry 3 -o "$tmp/ubuntu.tar.zst" "$BASE/ubuntu-extras.tar.zst" || die "couldn't download it from $BASE"
+    #intel>
+    #<arm
+    echo "   Its programs for ARM, and what Ubuntu doesn't have (@SIZE_UBUNTU@)"
+    #arm>
+    curl -fL# --retry 3 -o "$tmp/ubuntu.tar.zst" "$BASE/@UBUNTU@" || die "couldn't download it from $BASE"
     echo "@SHA_UBUNTU@  $tmp/ubuntu.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
     #ubuntu>
 

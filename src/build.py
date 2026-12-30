@@ -133,17 +133,20 @@ subprocess.run(['tar', '--zstd', '--owner=0', '--group=0', '--numeric-owner', '-
 walls = [] if PUBLIC else sorted(x for x in os.listdir(H + '/Pictures/Wallpapers') if not x.startswith('.'))
 if walls: subprocess.run(['tar', '--owner=0', '--group=0', '--numeric-owner', '-cf', DIST + '/wallpapers.tar', '-C', H + '/Pictures/Wallpapers', '--', *walls], check=True)
 # the installers: one text, the parts for Arch and for Ubuntu marked in it
-if PUBLIC: shutil.copy2(HERE + '/ubuntu-extras.tar.zst', DIST)   # (made by ubuntu-extras.sh)
+if PUBLIC: [shutil.copy2(f'{HERE}/{x}', DIST) for x in ('ubuntu-extras.tar.zst', 'ubuntu-arm.tar.zst')]   # (made by ubuntu-extras.sh)
 def cut(s, mark): return re.sub(rf'(?ms)^ *#<{mark}\n.*?^ *#{mark}>\n', '', s)
-for name, other, update in (('install.sh', 'ubuntu', 'sudo pacman -Syu'), ('install-ubuntu.sh', 'arch', 'sudo apt update && sudo apt upgrade'))[:2 if PUBLIC else 1]:
-    s = cut(open(HERE + '/install.sh').read(), other).replace('@UPDATE@', update)
+APT = 'sudo apt update && sudo apt upgrade'
+for name, others, update, extra in (('install.sh', ('ubuntu', 'arm'), 'sudo pacman -Syu', ''), ('install-ubuntu.sh', ('arch', 'arm'), APT, 'ubuntu-extras.tar.zst'), ('install-ubuntu-arm.sh', ('arch', 'intel'), APT, 'ubuntu-arm.tar.zst'))[:3 if PUBLIC else 1]:
+    s = open(HERE + '/install.sh').read()
+    for x in others: s = cut(s, x)
+    s = s.replace('@UPDATE@', update).replace('@UBUNTU@', extra)
     if PUBLIC:
         s = s.replace('@BASE@', 'https://github.com/{}/releases/download/{}'.format(*PUBLIC)).replace('curl -fsSL URL/', f'curl -fsSL https://raw.githubusercontent.com/{PUBLIC[0]}/main/')
         s = cut(s, 'walls')
         for mark, x in zip(('@WALLS_REPO@', '@WALLS_COMMIT@', '@WALLS_FIRST@'), WALLS): s = s.replace(mark, x)
     else: s = cut(s, 'public')
-    s = re.sub(r'(?m)^ *#(<(walls|public|arch|ubuntu)|(walls|public|arch|ubuntu)>)\n', '', s)
-    for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'), ('@SHA_UBUNTU@', 'ubuntu-extras.tar.zst')):
+    s = re.sub(r'(?m)^ *#(<(walls|public|arch|ubuntu|intel|arm)|(walls|public|arch|ubuntu|intel|arm)>)\n', '', s)
+    for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'), ('@SHA_UBUNTU@', extra)):
         if mark not in s: continue
         with open(f'{DIST}/{f}', 'rb') as fh: s = s.replace(mark, hashlib.file_digest(fh, 'sha256').hexdigest())
         s = s.replace(mark.replace('SHA', 'SIZE'), f'{os.path.getsize(f"{DIST}/{f}") / 1e6:.0f} MB')

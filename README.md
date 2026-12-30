@@ -84,7 +84,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 ## Good to know
 
 - **Don't use Monolith's own updater.** It would replace the customised Bedrock with the standard one.
-- The wallpapers come from [Monolith's own collection](https://github.com/apolloKapa/wallpapers). Put more in `~/Pictures/Wallpapers`, videos too, and pick one with Super+W; the colours follow.
+- The wallpapers come from [Monolith's own collection](https://github.com/apolloKapa/wallpapers). Put more in `~/Pictures/Wallpapers`, videos too, and pick one with Super+W; the colours follow: the one that stands out most in the picture, and a second that is really in it. A black-and-white picture makes a black-and-white desktop.
 - **Monolith's shell doesn't start by itself**: no bar, dock or Settings window. Super+H starts it for the session, and then its keys work too (Super+S: settings, Super+P: all keys). To have it at every login, delete the `autostart` lines in `~/.config/bedrock/config.toml`.
 - **Notifications are off**, for every app. To have them back, delete `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service` and install a notification program such as mako.
 - In LibreWolf, `resistFingerprinting` is off, because it makes every website light; `fingerprintingProtection` is on in its place. To go back, take those three lines out of `user.js` in your profile and turn `privacy.resistFingerprinting` on in `about:config`.

@@ -120,6 +120,7 @@ def install(pay):
         p = f'{pay}/{r}'; b = open(p, 'rb').read(); open(p, 'wb').write(b.replace(b'@HOME@', H.encode()))
     shutil.copy2(pay + '/units.txt', STATE); shutil.copy2(pay + '/setup.py', STATE)   # (first: so it can be undone from any point on)
     units = open(pay + '/units.txt').read().split(); home = pay + '/home'
+    bed = H + '/.config/bedrock/config.toml'; was = open(bed).read() if os.path.exists(bed) else None
     for u in units: place(f'{home}/{u}', u)
     for d, dirs, files in os.walk(home):
         r = os.path.relpath(d, home); dirs[:] = [x for x in dirs if os.path.normpath(f'{r}/{x}') not in units]
@@ -128,6 +129,10 @@ def install(pay):
             if rel.startswith('Pictures/') and os.path.exists(f'{H}/{rel}'): continue
             place(f'{d}/{n}', rel)
     say('Files: in place')
+    if was is not None and os.path.exists(H + '/.config/nebula-shell/keys-first.json'):   # (shortcuts changed in Nebula Shell: kept through an update)
+        with open(pay + '/config-before.toml', 'w') as f: f.write(was)
+        ok = run('python3', '-I', H + '/.local/share/nebula-shell/keys.py', 'carry', pay + '/config-before.toml')
+        say('Your own shortcuts: kept' if ok else f'Your own shortcuts could not be carried over; they are in {STATE}/before-{NOW}')
     # Rofi's blur, built for the Rofi that's here (else the PC's)
     g = H + '/.local/share/rofi-glass'
     flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'pangocairo'], capture_output=True, text=True).stdout.split() if shutil.which('pkg-config') else []

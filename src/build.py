@@ -13,14 +13,14 @@ DIST = HERE + ('/dist-public' if PUBLIC else '/dist'); PAY = DIST + '/payload'
 UNITS = '''.local/share/monolith .local/share/theme-live .local/share/rofi-glass .local/share/cmatrix-theme .local/share/lavat-theme
 .local/share/bedrock-translucent .local/share/icons/YAMIS .local/share/icons/Bibata-Modern-Ice .local/share/fonts/monolith
 .local/share/fonts/google-sans-flex-ui .local/share/wallpaper-carousel .local/share/polkit-prompt .local/share/live-wallpaper
-.local/share/nebula-shell .local/share/nebula-desk .local/share/nebula-lock .local/share/nebula-greeter .local/share/nebula-arrive .local/share/logout-animation'''.split()
+.local/share/nebula-shell .local/share/nebula-desk .local/share/nebula-lock .local/share/nebula-greeter .local/share/nebula-arrive .local/share/nebula-game .local/share/logout-animation'''.split()
 # single files, and folders whose files are put in one by one beside what's there
 FILES = '''.local/bin/bedrock .local/bin/monolith-bar .local/bin/strata .local/bin/fetch .local/bin/start-bedrock
 .local/bin/bedrock-refresh-guard .local/bin/bedrock-next-window .local/bin/rofi-launcher .local/bin/theme-live .local/bin/theme-live-portal
 .local/bin/bedrock-launcher .local/bin/bedrock-wallpaper .local/bin/bedrock-wallpaper-picker .local/bin/bedrock-bluetooth .local/bin/bedrock-polkit
 .local/bin/bedrock-screenshot .local/bin/bedrock-close-and-quit .local/bin/no-notifications .local/bin/wallpaper-colours .local/bin/live-wallpaper
 .local/bin/kitty .local/bin/kitten .local/bin/cmatrix .local/bin/lavat .local/bin/arch-spin-recolor
-.local/bin/nebula-shell .local/bin/nebula-desk .local/bin/nebula-lock .local/bin/nebula-look .local/bin/nebula-power .local/bin/bedrock-logout .local/bin/bedrock-pointer-screen .local/bin/wallpaper-fit
+.local/bin/nebula-shell .local/bin/nebula-desk .local/bin/nebula-lock .local/bin/nebula-look .local/bin/nebula-power .local/bin/nebula-game .local/bin/bedrock-logout .local/bin/bedrock-pointer-screen .local/bin/wallpaper-fit
 .local/share/icons/default/index.theme .local/share/icons/hicolor/scalable/apps/strata.svg
 .local/share/applications/monolith-appimages.desktop .local/share/applications/monolith-phone.desktop .local/share/applications/monolith-settings.desktop
 .local/share/applications/monolith-theme.desktop .local/share/applications/strata.desktop
@@ -71,13 +71,22 @@ def new(d):
 edit('.config/monolith/settings.json', as_json(old)); edit('.config/monolith/next.json', as_json(new))
 edit('.config/strata/settings.json', as_json(lambda d: [d.pop(k, None) for k in ('data_dir', 'installs', 'data_dir_at')]))
 # (with one screen the planet would stand on the clock; the bars have their place under it)
-if PUBLIC: edit('.config/nebula-shell/visuals.json', as_json(lambda d: d['desk'].update(style='bars', clock='', bars='')))
+if PUBLIC: edit('.config/nebula-shell/visuals.json', as_json(lambda d: d['desk'].update(style='bars', clock='', bars='', clockOn=True, barsOn=True, hours24=True, planetY=.5, reach=1)))
 # (the wallpaper bedrock-wallpaper shows at login)
 if PUBLIC: open(PAY + '/home/.config/bedrock/wallpaper', 'w').write(f'{H}/Pictures/Wallpapers/{WALLS[2]}\n')
 else: copy(H + '/.config/bedrock/wallpaper', PAY + '/home/.config/bedrock/wallpaper')
 edit('.config/fetch/config', lambda s: re.sub(r'(?m)^# \(names only.*\n(custom_GPU.*\n)+', 'gpu\n', s))
 edit('.config/bedrock/config.toml', lambda s: s.rstrip('\n') + '\n\n[input.touchpad]   # (added for the laptop; Settings -> Input wins over this)\ntap = true\n')
 if PUBLIC: edit('.config/bedrock/config.toml', lambda s: re.sub(r'(?m)^"Super\+[CV]" = .*\n', '', s))   # (keys for this PC's own apps, Claude and Obsidian)
+def keys(s):
+    """the keys as the README has them, whatever they are on this PC; the brightness keys work on laptops; Super+V would only open Monolith's sidebar"""
+    s = re.sub(r'(?m)^"[^"\n]+" = "spawn [^"\n]*/nebula-shell".*\n|^"(Super\+N|XF86MonBrightness(Up|Down))" = .*\n', '', s)
+    return s.replace('[keybinds]\n', f'[keybinds]\n"Super+N" = "spawn {H}/.local/bin/nebula-shell"   # Nebula Shell, again to close it\n"Super+V" = "none"\n', 1).replace('monolith start (or Super+H)', 'monolith start')
+if PUBLIC: edit('.config/bedrock/config.toml', keys)
+# (where Debian and Ubuntu keep these)
+edit('.local/bin/bedrock-polkit', lambda s: s.replace('exec "${POLKIT_FALLBACK:-/usr/lib/hyprpolkitagent/hyprpolkitagent}"', 'for a in /usr/lib/hyprpolkitagent/hyprpolkitagent /usr/libexec/hyprpolkitagent; do [ -x "$a" ] && exec "$a"; done'))
+edit('.local/bin/bedrock-screenshot', lambda s: s.replace('edit: opens in Satty first', 'edit: opens in Satty (or Swappy) first').replace('    satty --filename', '    command -v satty >/dev/null || { swappy -f "$tmp" -o "$out"; exit; }\n    satty --filename'))
+edit('.zshrc', lambda s: re.sub(r'/usr/share/zsh/plugins/(zsh-[a-z-]+)/', r'$zsh_plugins/\1/', s).replace('# --- Zsh Autosuggestions ---\n', '# (Arch, else Debian and Ubuntu)\nzsh_plugins=/usr/share/zsh/plugins; [[ -d $zsh_plugins/zsh-autosuggestions ]] || zsh_plugins=/usr/share\n\n# --- Zsh Autosuggestions ---\n', 1))
 # (a new account has no Pictures folder of its own yet, or one by another name: install.sh puts the wallpapers in ~/Pictures)
 edit('.local/bin/bedrock-wallpaper-picker', lambda s: re.sub(r'(?m)^(dir=.*/Wallpapers"\n)', r'\1[ -d "$dir" ] || dir="$HOME/Pictures/Wallpapers"\n', s))
 edit('.config/kitty/user.conf', lambda s: s.rstrip('\n') + '\n\n# zsh here, whatever the login shell is (added by bedrock-dotfiles)\nshell /usr/bin/zsh\n')
@@ -123,16 +132,23 @@ if PUBLIC:
 subprocess.run(['tar', '--zstd', '--owner=0', '--group=0', '--numeric-owner', '-cf', DIST + '/bedrock-dotfiles.tar.zst', '-C', PAY, '.'], check=True, env={**os.environ, 'ZSTD_CLEVEL': '10', 'ZSTD_NBTHREADS': '4'})
 walls = [] if PUBLIC else sorted(x for x in os.listdir(H + '/Pictures/Wallpapers') if not x.startswith('.'))
 if walls: subprocess.run(['tar', '--owner=0', '--group=0', '--numeric-owner', '-cf', DIST + '/wallpapers.tar', '-C', H + '/Pictures/Wallpapers', '--', *walls], check=True)
-s = open(HERE + '/install.sh').read()
-if PUBLIC:
-    s = s.replace('@BASE@', 'https://github.com/{}/releases/download/{}'.format(*PUBLIC)).replace('curl -fsSL URL/', f'curl -fsSL https://raw.githubusercontent.com/{PUBLIC[0]}/main/')
-    s = re.sub(r'(?ms)^ *#<walls\n.*?^ *#walls>\n', '', s)
-    for mark, x in zip(('@WALLS_REPO@', '@WALLS_COMMIT@', '@WALLS_FIRST@'), WALLS): s = s.replace(mark, x)
-else: s = re.sub(r'(?ms)^ *#<public\n.*?^ *#public>\n', '', s)
-s = re.sub(r'(?m)^ *#(<walls|walls>|<public|public>)\n', '', s)
-for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'))[:1 if PUBLIC else 2]:
-    with open(f'{DIST}/{f}', 'rb') as fh: s = s.replace(mark, hashlib.file_digest(fh, 'sha256').hexdigest())
-    s = s.replace(mark.replace('SHA', 'SIZE'), f'{os.path.getsize(f"{DIST}/{f}") / 1e6:.0f} MB')
-open(DIST + '/install.sh', 'w').write(s); os.chmod(DIST + '/install.sh', 0o755)
+# the installers: one text, the parts for Arch and for Ubuntu marked in it
+if PUBLIC: shutil.copy2(HERE + '/ubuntu-extras.tar.zst', DIST)   # (made by ubuntu-extras.sh)
+def cut(s, mark): return re.sub(rf'(?ms)^ *#<{mark}\n.*?^ *#{mark}>\n', '', s)
+for name, other, update in (('install.sh', 'ubuntu', 'sudo pacman -Syu'), ('install-ubuntu.sh', 'arch', 'sudo apt update && sudo apt upgrade'))[:2 if PUBLIC else 1]:
+    s = cut(open(HERE + '/install.sh').read(), other).replace('@UPDATE@', update)
+    if PUBLIC:
+        s = s.replace('@BASE@', 'https://github.com/{}/releases/download/{}'.format(*PUBLIC)).replace('curl -fsSL URL/', f'curl -fsSL https://raw.githubusercontent.com/{PUBLIC[0]}/main/')
+        s = cut(s, 'walls')
+        for mark, x in zip(('@WALLS_REPO@', '@WALLS_COMMIT@', '@WALLS_FIRST@'), WALLS): s = s.replace(mark, x)
+    else: s = cut(s, 'public')
+    s = re.sub(r'(?m)^ *#(<(walls|public|arch|ubuntu)|(walls|public|arch|ubuntu)>)\n', '', s)
+    for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'), ('@SHA_UBUNTU@', 'ubuntu-extras.tar.zst')):
+        if mark not in s: continue
+        with open(f'{DIST}/{f}', 'rb') as fh: s = s.replace(mark, hashlib.file_digest(fh, 'sha256').hexdigest())
+        s = s.replace(mark.replace('SHA', 'SIZE'), f'{os.path.getsize(f"{DIST}/{f}") / 1e6:.0f} MB')
+    left = re.findall(r'@[A-Z]+_?[A-Z]+@', s)
+    if left: sys.exit(f'{name}: not filled in: {left}')
+    open(f'{DIST}/{name}', 'w').write(s); os.chmod(f'{DIST}/{name}', 0o755)
 shutil.rmtree(PAY)
 for f in sorted(os.listdir(DIST)): print(f'{os.path.getsize(f"{DIST}/{f}") / 1e6:8.1f} MB  {f}')

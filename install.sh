@@ -6,7 +6,7 @@
 # Undo:  python3 ~/.local/share/bedrock-dotfiles/setup.py --undo
 set -euo pipefail
 
-BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v8}"
+BASE="${BEDROCK_DOTS_URL:-https://github.com/justsomespedfr-netizen/Nebula-Shell/releases/download/v9}"
 
 NEEDED=(
     # Bedrock, Monolith and what they call
@@ -76,7 +76,7 @@ main() {
         esac
     done
     [ "$(id -u)" != 0 ] || die "run this as yourself, not root. It asks for your password when it needs it."
-    command -v pacman >/dev/null || die "this needs CachyOS or another Arch-based system."
+    command -v pacman >/dev/null || die "this is for CachyOS and other Arch-based systems. For Ubuntu there's install-ubuntu.sh."
     [ "$(uname -m)" = x86_64 ] || die "the programs in it are for x86_64 computers."
     case "$BASE" in http://* | https://*) ;; *) die "no download address: set BEDROCK_DOTS_URL" ;; esac
     # (piped into bash, this script is the input: questions go to the terminal itself)
@@ -99,7 +99,8 @@ main() {
     trap "rm -rf '$tmp'" EXIT
     say "Downloading the desktop (69 MB)"
     curl -fL# --retry 3 -o "$tmp/main.tar.zst" "$BASE/bedrock-dotfiles.tar.zst" || die "couldn't download it from $BASE"
-    echo "1beb3c3146d288fb783926b8d145d33a742c5059880f934548da4a0cd0ea19ff  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
+    echo "881aae9feb2db659a66eafdb36fb9cc60e8492f86d6a2eb2188f2f128eb347e7  $tmp/main.tar.zst" | sha256sum -c --quiet || die "the download is damaged. Run it again."
+
 
     [ -z "$pkgs" ] || packages
     command -v zstd >/dev/null && command -v python3 >/dev/null || die "zstd and python are needed."
@@ -110,7 +111,7 @@ main() {
     for a in bedrock monolith-bar strata; do
         ldd "$tmp/p/home/.local/bin/$a" 2>&1 | grep -E 'not found' && die "$a can't run with this system's libraries. Update the system (sudo pacman -Syu) and run this again."
     done
-    for a in bin/live-wallpaper share/logout-animation/logout share/nebula-arrive/arrive; do
+    for a in bin/live-wallpaper share/logout-animation/logout share/nebula-arrive/arrive share/nebula-game/veil; do
         ldd "$tmp/p/home/.local/$a" 2>&1 | grep -E 'not found' && warn "${a##*/} can't run with this system's libraries; the desktop works without it."
     done
     "$tmp/p/home/.local/bin/bedrock" --version >/dev/null 2>&1 || die "Bedrock doesn't start on this computer."
@@ -139,8 +140,8 @@ main() {
 
     say "Done"
     echo "   Restart (the system was updated), then pick Bedrock on the login screen, or run start-bedrock from a text console."
-    echo "   Super: app launcher    Super+Return: terminal    Super+B: LibreWolf    Super+W: wallpaper    Super+Q: close"
-    echo "   Super+N: Nebula Shell, the settings    Super+Esc: power menu    Super+L: lock"
+    echo "   Super+Space: app launcher    Super+Return: terminal    Super+B: LibreWolf    Super+W: wallpaper    Super+Q: close"
+    echo "   Super+N: Nebula Shell, the settings    Super+Esc: power menu    Super+G: game mode    Super+L: lock"
     echo "   Optional: Nebula's login screen, see the README"
     pacman -T lavat >/dev/null || echo "   Optional, from the AUR: paru -S lavat   (the lava lamp; it's themed already)"
     echo "   To go back: python3 ~/.local/share/bedrock-dotfiles/setup.py --undo"

@@ -5,7 +5,7 @@ A [Monolith](https://github.com/apolloKapa/monolith) + Bedrock desktop with real
 What makes it Nebula Shell:
 
 - a settings panel for Wi-Fi, Bluetooth, sound, displays, mouse, wallpaper, widgets, visuals, effects, windows, shortcuts and power
-- an app launcher with a planet behind it: the apps you use most in a honeycomb, the rest in a list, and letters that land as you type
+- an app launcher with a planet behind it: the apps you use most on two orbits under it, all of them in a list, and letters that land as you type
 - a wallpaper picker where your wallpapers go round the planet
 - a big clock and an equaliser on the wallpaper; the equaliser can be the planet too, and then it flies into the logout screen
 - a lock screen, a logout animation and a power menu, with your windows orbiting a planet

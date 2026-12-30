@@ -3,7 +3,7 @@
 Nothing of yours is deleted: what was there first is kept in ~/.local/share/bedrock-dotfiles/original."""
 import configparser, glob, json, os, re, shutil, struct, subprocess, sys, time
 H = os.path.expanduser('~'); STATE = H + '/.local/share/bedrock-dotfiles'; ORIG = STATE + '/original'; NEW = STATE + '/created.txt'
-SERVICES = ['theme-live.path', 'theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service', 'nebula-greeter-look.path']; NOW = time.strftime('%Y%m%d-%H%M%S')
+SERVICES = ['theme-live.path', 'theme-live.service', 'theme-live-portal.service', 'bedrock-refresh-guard.service', 'nebula-greeter-look.path', 'nebula-greeter-look.service']; NOW = time.strftime('%Y%m%d-%H%M%S')
 PREFS = ('toolkit.legacyUserProfileCustomizations.stylesheets', 'browser.tabs.allow_transparent_browser')
 
 def say(s): print('  ' + s, flush=True)

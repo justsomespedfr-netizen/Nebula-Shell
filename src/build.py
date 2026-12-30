@@ -13,14 +13,14 @@ DIST = HERE + ('/dist-public' if PUBLIC else '/dist'); PAY = DIST + '/payload'
 UNITS = '''.local/share/monolith .local/share/theme-live .local/share/rofi-glass .local/share/cmatrix-theme .local/share/lavat-theme
 .local/share/bedrock-translucent .local/share/icons/YAMIS .local/share/icons/Bibata-Modern-Ice .local/share/fonts/monolith
 .local/share/fonts/google-sans-flex-ui .local/share/wallpaper-carousel .local/share/polkit-prompt .local/share/live-wallpaper
-.local/share/nebula-shell .local/share/nebula-lock .local/share/nebula-greeter .local/share/nebula-arrive .local/share/logout-animation'''.split()
+.local/share/nebula-shell .local/share/nebula-desk .local/share/nebula-lock .local/share/nebula-greeter .local/share/nebula-arrive .local/share/logout-animation'''.split()
 # single files, and folders whose files are put in one by one beside what's there
 FILES = '''.local/bin/bedrock .local/bin/monolith-bar .local/bin/strata .local/bin/fetch .local/bin/start-bedrock
 .local/bin/bedrock-refresh-guard .local/bin/bedrock-next-window .local/bin/rofi-launcher .local/bin/theme-live .local/bin/theme-live-portal
 .local/bin/bedrock-launcher .local/bin/bedrock-wallpaper .local/bin/bedrock-wallpaper-picker .local/bin/bedrock-bluetooth .local/bin/bedrock-polkit
 .local/bin/bedrock-screenshot .local/bin/bedrock-close-and-quit .local/bin/no-notifications .local/bin/wallpaper-colours .local/bin/live-wallpaper
 .local/bin/kitty .local/bin/kitten .local/bin/cmatrix .local/bin/lavat .local/bin/arch-spin-recolor
-.local/bin/nebula-shell .local/bin/nebula-lock .local/bin/nebula-look .local/bin/nebula-power .local/bin/bedrock-logout .local/bin/bedrock-pointer-screen .local/bin/wallpaper-fit
+.local/bin/nebula-shell .local/bin/nebula-desk .local/bin/nebula-lock .local/bin/nebula-look .local/bin/nebula-power .local/bin/bedrock-logout .local/bin/bedrock-pointer-screen .local/bin/wallpaper-fit
 .local/share/icons/default/index.theme .local/share/icons/hicolor/scalable/apps/strata.svg
 .local/share/applications/monolith-appimages.desktop .local/share/applications/monolith-phone.desktop .local/share/applications/monolith-settings.desktop
 .local/share/applications/monolith-theme.desktop .local/share/applications/strata.desktop
@@ -70,6 +70,8 @@ def new(d):
     if PUBLIC: d.pop('weather', None); d['wallpaper'].update(liveEach={}, favourites=[], tab='pictures', path=f'{H}/Pictures/Wallpapers/{WALLS[2]}')
 edit('.config/monolith/settings.json', as_json(old)); edit('.config/monolith/next.json', as_json(new))
 edit('.config/strata/settings.json', as_json(lambda d: [d.pop(k, None) for k in ('data_dir', 'installs', 'data_dir_at')]))
+# (with one screen the planet would stand on the clock; the bars have their place under it)
+if PUBLIC: edit('.config/nebula-shell/visuals.json', as_json(lambda d: d['desk'].update(style='bars', clock='', bars='')))
 # (the wallpaper bedrock-wallpaper shows at login)
 if PUBLIC: open(PAY + '/home/.config/bedrock/wallpaper', 'w').write(f'{H}/Pictures/Wallpapers/{WALLS[2]}\n')
 else: copy(H + '/.config/bedrock/wallpaper', PAY + '/home/.config/bedrock/wallpaper')

@@ -25,19 +25,13 @@ For CachyOS and other Arch-based systems, x86_64:
 curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install.sh | bash
 ```
 
-For Ubuntu 26.04 and newer, x86_64 (most PCs):
+For Ubuntu 26.04 and newer, x86_64:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install-ubuntu.sh | bash
 ```
 
-For Ubuntu 26.04 and newer on 64-bit ARM (Raspberry Pi 4 and 5, ARM laptops). `uname -m` says `aarch64` there:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/justsomespedfr-netizen/Nebula-Shell/main/install-ubuntu-arm.sh | bash
-```
-
-They ask before they start. The Arch one updates the system too, as Arch needs. Then it installs the packages it needs, puts the settings in place and adds Bedrock to the login screen. Restart and pick **Bedrock** there (on Ubuntu: the cogwheel, after picking your name).
+Both ask before they start. The Arch one updates the system too, as Arch needs. Then it installs the packages it needs, puts the settings in place and adds Bedrock to the login screen. Restart and pick **Bedrock** there (on Ubuntu: the cogwheel, after picking your name).
 
 | Keys | |
 | --- | --- |
@@ -72,7 +66,6 @@ Run the install command again. Files you changed since are kept in `~/.local/sha
 - **24.04 and older can't run it**: Bedrock needs newer system libraries. The installer says so and changes nothing.
 - Quickshell, awww, matugen, the GTK theme and two fonts aren't in Ubuntu 26.04. They come with the release, built on Ubuntu 26.04 by [`src/ubuntu-extras.sh`](src/ubuntu-extras.sh), and go in your home folder.
 - LibreWolf comes from its makers' own package source, which the installer adds with `extrepo`. It asks first.
-- **On ARM** every program is compiled for it from the same source. It was tested in an emulated ARM Ubuntu 26.04, not on a real ARM computer yet. On a Raspberry Pi, the effects may be too much for the graphics: Super+G (game mode) turns them all off, and Super+N → Effects one by one.
 - After moving to a newer Ubuntu, run the install command again.
 - Nebula's login screen (below) is for Arch-based systems for now. Ubuntu's own works.
 - It was tested in a clean Ubuntu 26.04, but not on a real Ubuntu computer yet, and 26.10 has not been tried. Please [open an issue](https://github.com/justsomespedfr-netizen/Nebula-Shell/issues) if something is off.
@@ -114,7 +107,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 - **Monolith's shell doesn't start by itself**: no bar, dock or Settings window, and the keys that only worked with it are taken out. `monolith start` in a terminal starts it for the session. To have it at every login, delete the `autostart` lines in `~/.config/bedrock/config.toml`.
 - **Notifications are off**, for every app. To have them back, delete `~/.local/share/dbus-1/services/org.freedesktop.Notifications.service` and install a notification program such as mako.
 - In LibreWolf, `resistFingerprinting` is off, because it makes every website light; `fingerprintingProtection` is on in its place. To go back, take those three lines out of `user.js` in your profile and turn `privacy.resistFingerprinting` on in `about:config`.
-- **The clock and equaliser** are set, moved to another monitor or turned off in Super+N → Widgets. The planet is one of the equaliser's styles there; with one monitor it stands where the clock is, so turn the clock off or move one of them.
+- **The clock and equaliser** are set, moved to another monitor or turned off in Super+N → Widgets. The planet is one of the equaliser's styles there; with one monitor it stands where the clock is, so turn the clock off or move one of them. They are black and white whatever the wallpaper is; there you can also give each a colour of its own, or let it follow the theme.
 - **Bedrock's endless canvas is off**, windows always tile. To have it back, set `"Super+O" = "mode-next"` in `~/.config/bedrock/config.toml` and run `bedrock msg reload-config`.
 - **Live wallpapers and animations** are drawn by the second graphics card, where there is one. On a laptop that costs battery: put `DRI_PRIME=0` in `~/.config/bedrock/session.env` to use the first.
 - **Game mode** can give back about 1 GB more on AMD graphics if you let it empty the driver's cache, once: `sudo sh ~/.local/share/nebula-game/memory.sh` (add `--remove` to undo it).
@@ -122,7 +115,7 @@ Packages stay installed. The command also prints how to take Bedrock off the log
 
 ## What's in here
 
-- `install.sh`, `install-ubuntu.sh` and `install-ubuntu-arm.sh`: the installers. The files they put in place are in the [release](https://github.com/justsomespedfr-netizen/Nebula-Shell/releases).
+- `install.sh` and `install-ubuntu.sh`: the installers. The files they put in place are in the [release](https://github.com/justsomespedfr-netizen/Nebula-Shell/releases).
 - `src/`: how the installer and the release are made (`build.py --public OWNER/REPO TAG`; `ubuntu-extras.sh` first, on Ubuntu).
 - `patches/`: the source of the changes to Bedrock, Monolith and Strata 8.1.0.
 

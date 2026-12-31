@@ -35,7 +35,7 @@ FILES = '''.local/bin/bedrock .local/bin/monolith-bar .local/bin/strata .local/b
 .local/state/monolith/shell-palette.json .local/state/monolith/next-palette.json .local/state/monolith/next-palette.from .local/state/monolith/version
 .local/state/monolith/desktop .local/state/monolith/app-defaults .local/state/monolith/icons-set .local/state/monolith/kitty_fastfetch.done'''.split()
 ROOT = ['/usr/local/bin/monolith-start-bedrock', '/usr/share/wayland-sessions/bedrock.desktop', '/etc/pam.d/monolith']
-SKIP = re.compile(r'(^|/)__pycache__(/|$)|bedrock-translucent/source-|\.before-|/before-|\.bak|~$|\.part$|/instruction for theme\.txt$|\.before\.')
+SKIP = re.compile(r'btop/themes/caelestia|(^|/)__pycache__(/|$)|bedrock-translucent/source-|\.before-|/before-|\.bak|~$|\.part$|/instruction for theme\.txt$|\.before\.')
 
 def copy(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy2(src, dst, follow_symlinks=False)
@@ -71,7 +71,7 @@ def new(d):
 edit('.config/monolith/settings.json', as_json(old)); edit('.config/monolith/next.json', as_json(new))
 edit('.config/strata/settings.json', as_json(lambda d: [d.pop(k, None) for k in ('data_dir', 'installs', 'data_dir_at')]))
 # (with one screen the planet would stand on the clock; the bars have their place under it)
-if PUBLIC: edit('.config/nebula-shell/visuals.json', as_json(lambda d: d['desk'].update(style='bars', clock='', bars='', clockOn=True, barsOn=True, hours24=True, planetY=.5, reach=1)))
+if PUBLIC: edit('.config/nebula-shell/visuals.json', as_json(lambda d: d['desk'].update(style='bars', clock='', bars='', clockOn=True, barsOn=True, hours24=True, planetY=.5, reach=1, **{k + v: x for k in ('clock', 'bars', 'planet') for v, x in (('Colour', 'white'), ('Hue', .6), ('Tone', .8))})))
 # (the wallpaper bedrock-wallpaper shows at login)
 if PUBLIC: open(PAY + '/home/.config/bedrock/wallpaper', 'w').write(f'{H}/Pictures/Wallpapers/{WALLS[2]}\n')
 else: copy(H + '/.config/bedrock/wallpaper', PAY + '/home/.config/bedrock/wallpaper')
@@ -133,20 +133,17 @@ subprocess.run(['tar', '--zstd', '--owner=0', '--group=0', '--numeric-owner', '-
 walls = [] if PUBLIC else sorted(x for x in os.listdir(H + '/Pictures/Wallpapers') if not x.startswith('.'))
 if walls: subprocess.run(['tar', '--owner=0', '--group=0', '--numeric-owner', '-cf', DIST + '/wallpapers.tar', '-C', H + '/Pictures/Wallpapers', '--', *walls], check=True)
 # the installers: one text, the parts for Arch and for Ubuntu marked in it
-if PUBLIC: [shutil.copy2(f'{HERE}/{x}', DIST) for x in ('ubuntu-extras.tar.zst', 'ubuntu-arm.tar.zst')]   # (made by ubuntu-extras.sh)
+if PUBLIC: shutil.copy2(HERE + '/ubuntu-extras.tar.zst', DIST)   # (made by ubuntu-extras.sh)
 def cut(s, mark): return re.sub(rf'(?ms)^ *#<{mark}\n.*?^ *#{mark}>\n', '', s)
-APT = 'sudo apt update && sudo apt upgrade'
-for name, others, update, extra in (('install.sh', ('ubuntu', 'arm'), 'sudo pacman -Syu', ''), ('install-ubuntu.sh', ('arch', 'arm'), APT, 'ubuntu-extras.tar.zst'), ('install-ubuntu-arm.sh', ('arch', 'intel'), APT, 'ubuntu-arm.tar.zst'))[:3 if PUBLIC else 1]:
-    s = open(HERE + '/install.sh').read()
-    for x in others: s = cut(s, x)
-    s = s.replace('@UPDATE@', update).replace('@UBUNTU@', extra)
+for name, other, update in (('install.sh', 'ubuntu', 'sudo pacman -Syu'), ('install-ubuntu.sh', 'arch', 'sudo apt update && sudo apt upgrade'))[:2 if PUBLIC else 1]:
+    s = cut(open(HERE + '/install.sh').read(), other).replace('@UPDATE@', update)
     if PUBLIC:
         s = s.replace('@BASE@', 'https://github.com/{}/releases/download/{}'.format(*PUBLIC)).replace('curl -fsSL URL/', f'curl -fsSL https://raw.githubusercontent.com/{PUBLIC[0]}/main/')
         s = cut(s, 'walls')
         for mark, x in zip(('@WALLS_REPO@', '@WALLS_COMMIT@', '@WALLS_FIRST@'), WALLS): s = s.replace(mark, x)
     else: s = cut(s, 'public')
-    s = re.sub(r'(?m)^ *#(<(walls|public|arch|ubuntu|intel|arm)|(walls|public|arch|ubuntu|intel|arm)>)\n', '', s)
-    for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'), ('@SHA_UBUNTU@', extra)):
+    s = re.sub(r'(?m)^ *#(<(walls|public|arch|ubuntu)|(walls|public|arch|ubuntu)>)\n', '', s)
+    for mark, f in (('@SHA_MAIN@', 'bedrock-dotfiles.tar.zst'), ('@SHA_WALLS@', 'wallpapers.tar'), ('@SHA_UBUNTU@', 'ubuntu-extras.tar.zst')):
         if mark not in s: continue
         with open(f'{DIST}/{f}', 'rb') as fh: s = s.replace(mark, hashlib.file_digest(fh, 'sha256').hexdigest())
         s = s.replace(mark.replace('SHA', 'SIZE'), f'{os.path.getsize(f"{DIST}/{f}") / 1e6:.0f} MB')
